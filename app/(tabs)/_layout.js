@@ -60,11 +60,14 @@ export default function TabsLayout() {
 
 const styles = StyleSheet.create({
   wrap: {
+    alignItems: 'center',
     paddingHorizontal: 18,
     paddingTop: 8,
     paddingBottom: 18,
   },
   bar: {
+    width: '100%',
+    maxWidth: 640,
     flexDirection: 'row',
     borderRadius: 24,
     borderWidth: 1,

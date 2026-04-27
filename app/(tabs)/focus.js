@@ -364,6 +364,7 @@ export default function FocusScreen() {
     <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
     <View style={[styles.container, { backgroundColor: C.background }]}>
       <AestheticBackground />
+      <View style={Platform.OS === 'web' && styles.webShell}>
 
       {/* ── TIMER HERO: dark background, animated blobs visible ── */}
       <View style={styles.timerHero}>
@@ -533,6 +534,7 @@ export default function FocusScreen() {
           </View>
         )}
       </ScrollView>
+      </View>
 
       {/* Task picker modal */}
       <Modal visible={showTaskPicker} transparent animationType="slide">
@@ -574,6 +576,7 @@ export default function FocusScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  webShell: { width: '100%', maxWidth: 980, alignSelf: 'center', flex: 1 },
   timerHero: {
     position: 'relative',
     minHeight: 520,
@@ -705,6 +708,9 @@ const styles = StyleSheet.create({
     flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'flex-end',
   },
   modalSheet: {
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
     borderTopLeftRadius: 24, borderTopRightRadius: 24,
     padding: 24, paddingBottom: 40, gap: 10,
   },
@@ -718,6 +724,7 @@ const styles = StyleSheet.create({
   modalTaskCount: { fontSize: 13, letterSpacing: 0.2 },
   durationSheet: {
     position: 'absolute', bottom: 0, left: 0, right: 0,
+    width: '100%', maxWidth: 560, alignSelf: 'center',
     borderTopLeftRadius: 24, borderTopRightRadius: 24,
     padding: 28, paddingBottom: 44, gap: 16,
   },

@@ -270,7 +270,7 @@ export default function HabitsScreen() {
       <AestheticBackground />
       <ScrollView
         style={{ flex: 1, backgroundColor: 'transparent' }}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, Platform.OS === 'web' && styles.webContent]}
         showsVerticalScrollIndicator={false}
       >
       <MindfulHeader C={C} title="Habits" onRightPress={openAdd} rightLabel="+" />
@@ -546,6 +546,7 @@ export default function HabitsScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
   content: { padding: 24, paddingTop: 54, paddingBottom: 28 },
+  webContent: { width: '100%', maxWidth: 980, alignSelf: 'center', paddingTop: 42 },
   header: {
     flexDirection: 'row', justifyContent: 'space-between',
     alignItems: 'flex-start', marginBottom: 20,

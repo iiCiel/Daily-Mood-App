@@ -1,5 +1,5 @@
 import React, { useState, useCallback } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, ScrollView, Platform } from 'react-native';
 import { useFocusEffect, router } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useTheme } from '../../src/context/ThemeContext';
@@ -120,7 +120,7 @@ export default function DashboardScreen() {
       <AestheticBackground />
       <ScrollView
         style={{ flex: 1, backgroundColor: 'transparent' }}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, Platform.OS === 'web' && styles.webContent]}
         showsVerticalScrollIndicator={false}
       >
 
@@ -312,6 +312,7 @@ function StatPill({ C, bg, label, value, color }) {
 const styles = StyleSheet.create({
   container: { flex: 1, position: 'relative' },
   content: { padding: 20, paddingTop: 58, paddingBottom: 32 },
+  webContent: { width: '100%', maxWidth: 980, alignSelf: 'center', paddingTop: 42 },
 
   // Today header
   todayHeader: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 18 },

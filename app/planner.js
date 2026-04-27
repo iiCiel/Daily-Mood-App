@@ -272,7 +272,7 @@ export default function PlannerScreen() {
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <KeyboardAvoidingView style={[s.flex, { backgroundColor: C.background }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-        <ScrollView style={s.flex} contentContainerStyle={s.content} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+        <ScrollView style={s.flex} contentContainerStyle={[s.content, Platform.OS === 'web' && s.webContent]} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
           <View style={s.header}>
             <TouchableOpacity onPress={() => router.back()} style={[s.iconBtn, { backgroundColor: C.card }]}>
               <Text style={[s.iconBtnText, { color: C.text }]}>‹</Text>
@@ -589,6 +589,7 @@ function EventRow({ C, event, onDelete }) {
 const s = StyleSheet.create({
   flex: { flex: 1 },
   content: { padding: 24, paddingTop: 58, paddingBottom: 42 },
+  webContent: { width: '100%', maxWidth: 980, alignSelf: 'center', paddingTop: 42 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 14, marginBottom: 18 },
   headerCopy: { flex: 1 },
   iconBtn: { width: 42, height: 42, borderRadius: 21, alignItems: 'center', justifyContent: 'center', elevation: 1 },

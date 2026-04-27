@@ -6,7 +6,8 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
-  Dimensions,
+  Platform,
+  useWindowDimensions,
   PanResponder,
   Alert,
 } from 'react-native';
@@ -28,10 +29,8 @@ import MoodFace from '../../src/components/MoodFace';
 import MoodTrend from '../../src/components/MoodTrend';
 import CorrelationInsight from '../../src/components/CorrelationInsight';
 
-const SCREEN_W = Dimensions.get('window').width;
 const H_PAD = 24;
 const CELL_GAP = 6;
-const CELL_SIZE = Math.floor((SCREEN_W - H_PAD * 2 - 28 - CELL_GAP * 6) / 7);
 
 const MONTH_NAMES = [
   'January','February','March','April','May','June',
@@ -44,6 +43,7 @@ function formatDate(year, month, day) {
 
 export default function MoodScreen() {
   const C = useTheme();
+  const { width } = useWindowDimensions();
   const [entries, setEntries] = useState([]);
   const [year, setYear] = useState(new Date().getFullYear());
   const [month, setMonth] = useState(new Date().getMonth() + 1);
@@ -112,6 +112,8 @@ export default function MoodScreen() {
   const cells = [];
   for (let i = 0; i < firstDay; i++) cells.push(null);
   for (let d = 1; d <= daysInMonth; d++) cells.push(d);
+  const pageWidth = Platform.OS === 'web' ? Math.min(width, 980) : width;
+  const cellSize = Math.min(72, Math.floor((pageWidth - H_PAD * 2 - 28 - CELL_GAP * 6) / 7));
 
   function isFuture(day) {
     if (!day) return false;
@@ -133,7 +135,7 @@ export default function MoodScreen() {
       <AestheticBackground />
       <ScrollView
         style={{ flex: 1, backgroundColor: 'transparent' }}
-        contentContainerStyle={styles.content}
+        contentContainerStyle={[styles.content, Platform.OS === 'web' && styles.webContent]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
@@ -183,13 +185,13 @@ export default function MoodScreen() {
         <View {...swipeResponder.panHandlers}>
           <View style={styles.dayHeaders}>
             {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => (
-              <Text key={`${d}-${i}`} style={[styles.dayHeader, { color: C.textSecondary }]}>{d}</Text>
+              <Text key={`${d}-${i}`} style={[styles.dayHeader, { color: C.textSecondary, width: cellSize }]}>{d}</Text>
             ))}
           </View>
 
           <View style={styles.grid}>
             {cells.map((day, i) => {
-              if (!day) return <View key={`empty-${i}`} style={styles.cell} />;
+              if (!day) return <View key={`empty-${i}`} style={[styles.cell, { width: cellSize, height: cellSize }]} />;
               const entry = entryMap[day];
               const mood = entry ? MOODS.find((m) => m.value === entry.mood) : null;
               const isToday = isCurrentMonth && day === todayDay;
@@ -198,7 +200,7 @@ export default function MoodScreen() {
               return (
                 <TouchableOpacity
                   key={`day-${day}`}
-                  style={styles.cell}
+                  style={[styles.cell, { width: cellSize, height: cellSize }]}
                   disabled={future}
                   onPress={() => {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
@@ -207,12 +209,13 @@ export default function MoodScreen() {
                   activeOpacity={0.72}
                 >
                   {mood ? (
-                    <View style={isToday && styles.todayRing}>
-                      <MoodFace color={mood.color} moodValue={mood.value} size={CELL_SIZE} />
+                    <View style={[isToday && styles.todayRing, isToday && { borderRadius: cellSize / 2 }]}>
+                      <MoodFace color={mood.color} moodValue={mood.value} size={cellSize} />
                     </View>
                   ) : (
                     <View style={[
                       styles.dayBubble,
+                      { width: cellSize, height: cellSize, borderRadius: cellSize / 2 },
                       { backgroundColor: future ? 'transparent' : C.background },
                       isToday && { borderColor: C.primary, borderWidth: 2 },
                     ]}>
@@ -289,6 +292,7 @@ export default function MoodScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
   content: { paddingHorizontal: H_PAD, paddingTop: 54, paddingBottom: 28 },
+  webContent: { width: '100%', maxWidth: 980, alignSelf: 'center', paddingTop: 42 },
   titleBlock: { marginBottom: 16 },
   title: { fontSize: 28, fontWeight: '900', letterSpacing: 0 },
   subtitle: { fontSize: 12, lineHeight: 17, fontWeight: '600', marginTop: 4, maxWidth: 260 },
@@ -319,12 +323,12 @@ const styles = StyleSheet.create({
   navBtn: { width: 30, height: 30, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   navArrow: { fontSize: 20, fontWeight: '900', lineHeight: 22 },
   dayHeaders: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
-  dayHeader: { width: CELL_SIZE, textAlign: 'center', fontSize: 10, fontWeight: '900' },
+  dayHeader: { textAlign: 'center', fontSize: 10, fontWeight: '900' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: CELL_GAP },
-  cell: { width: CELL_SIZE, height: CELL_SIZE, alignItems: 'center', justifyContent: 'center' },
-  dayBubble: { width: CELL_SIZE, height: CELL_SIZE, borderRadius: CELL_SIZE / 2, alignItems: 'center', justifyContent: 'center', borderColor: 'transparent' },
+  cell: { alignItems: 'center', justifyContent: 'center' },
+  dayBubble: { alignItems: 'center', justifyContent: 'center', borderColor: 'transparent' },
   dayNum: { fontSize: 11, fontWeight: '900' },
-  todayRing: { borderRadius: CELL_SIZE / 2, borderWidth: 2, borderColor: 'rgba(0,0,0,0.25)' },
+  todayRing: { borderWidth: 2, borderColor: 'rgba(0,0,0,0.25)' },
   entryCard: {
     borderRadius: 22,
     padding: 18,

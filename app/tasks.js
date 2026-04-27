@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  ScrollView, Alert, Modal, Dimensions,
+  ScrollView, Alert, Modal, Platform, useWindowDimensions,
 } from 'react-native';
 import { Stack, router, useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -13,8 +13,6 @@ import {
   deletePlanningTask, updatePlanningTask, setTaskOrder,
 } from '../src/db/plannerDatabase';
 
-const { width: SCREEN_W } = Dimensions.get('window');
-const CELL_W = Math.floor((SCREEN_W - 48) / 7);
 const LIST_COLORS = ['#4A7856', '#89B4D4', '#C5A8E8', '#F4A56A', '#F9C74F', '#6CC97C', '#D9713E'];
 
 function todayStr() {
@@ -65,6 +63,7 @@ function groupTasks(tasks, today) {
 
 export default function TasksScreen({ isTab = false }) {
   const C = useTheme();
+  const { width } = useWindowDimensions();
   const today = todayStr();
   const nowD = new Date();
 
@@ -243,6 +242,8 @@ export default function TasksScreen({ isTab = false }) {
   const dueToday = openTasks.filter(t => t.due_date && t.due_date <= today).length;
   const selectedList = selectedListId === 'all' ? null : lists.find(list => list.id === selectedListId);
   const heroColor = selectedList?.color || C.primary;
+  const pageWidth = Platform.OS === 'web' ? Math.min(width, 980) : width;
+  const cellW = Math.floor((pageWidth - 48) / 7);
 
   return (
     <>
@@ -250,6 +251,7 @@ export default function TasksScreen({ isTab = false }) {
       <View style={[s.container, { backgroundColor: C.background }]}>
         <AestheticBackground />
 
+        <View style={Platform.OS === 'web' && s.webShell}>
         {/* Header */}
         <View style={s.header}>
           {!isTab && (
@@ -459,13 +461,13 @@ export default function TasksScreen({ isTab = false }) {
 
                 <View style={s.calDowRow}>
                   {['S','M','T','W','T','F','S'].map((d, i) => (
-                    <Text key={i} style={[s.calDow, { color: C.textSecondary, width: CELL_W }]}>{d}</Text>
+                    <Text key={i} style={[s.calDow, { color: C.textSecondary, width: cellW }]}>{d}</Text>
                   ))}
                 </View>
 
                 <View style={s.calGrid}>
                   {calGrid.map((date, i) => {
-                    if (!date) return <View key={i} style={{ width: CELL_W, height: 44 }} />;
+                    if (!date) return <View key={i} style={{ width: cellW, height: 44 }} />;
                     const isToday = date === today;
                     const isSelected = date === calSelected;
                     const dotTasks = calTaskMap[date] || [];
@@ -474,7 +476,7 @@ export default function TasksScreen({ isTab = false }) {
                         key={date}
                         style={[
                           s.calCell,
-                          { width: CELL_W, height: 44 },
+                          { width: cellW, height: 44 },
                           isSelected && { backgroundColor: C.accent, borderRadius: 10 },
                           !isSelected && isToday && { borderWidth: 1, borderColor: C.accent, borderRadius: 10 },
                         ]}
@@ -520,6 +522,7 @@ export default function TasksScreen({ isTab = false }) {
             </>
           )}
         </ScrollView>
+        </View>
 
         {/* --- ADD TASK MODAL --- */}
         <Modal visible={showAdd} transparent animationType="slide" onRequestClose={() => setShowAdd(false)}>
@@ -800,6 +803,7 @@ function TaskRow({ task, C, reorderMode, selectedListId, onPress, onToggle, onLo
 
 const s = StyleSheet.create({
   container: { flex: 1, position: 'relative' },
+  webShell: { width: '100%', maxWidth: 980, alignSelf: 'center', flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingTop: 58, paddingBottom: 12 },
   back: { fontSize: 24, fontWeight: '800' },
   title: { flex: 1, fontSize: 24, fontWeight: '900' },
@@ -906,7 +910,7 @@ const s = StyleSheet.create({
   calDots: { flexDirection: 'row', gap: 2, marginTop: 2 },
   calDot: { width: 4, height: 4, borderRadius: 2 },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
-  modalSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '90%' },
+  modalSheet: { width: '100%', maxWidth: 560, alignSelf: 'center', borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '90%' },
   modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 18, borderBottomWidth: 1 },
   modalTitle: { fontSize: 17, fontWeight: '900' },
   modalCancel: { fontSize: 13, fontWeight: '800' },

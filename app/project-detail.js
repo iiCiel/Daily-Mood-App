@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  ScrollView, Alert, Modal,
+  ScrollView, Alert, Modal, Platform,
 } from 'react-native';
 import { Stack, router, useLocalSearchParams, useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -149,6 +149,7 @@ export default function ProjectDetailScreen() {
       <View style={[s.container, { backgroundColor: C.background }]}>
         <AestheticBackground />
 
+        <View style={Platform.OS === 'web' && s.webShell}>
         {/* Header */}
         <View style={s.header}>
           <TouchableOpacity onPress={() => router.back()} hitSlop={10}>
@@ -257,6 +258,7 @@ export default function ProjectDetailScreen() {
             </View>
           )}
         </ScrollView>
+        </View>
 
         {/* Add task modal */}
         <Modal visible={showAdd} transparent animationType="slide" onRequestClose={() => setShowAdd(false)}>
@@ -350,6 +352,7 @@ function TaskRow({ task, C, today, reorderMode, onToggle, onLongPress, onMoveUp,
 
 const s = StyleSheet.create({
   container: { flex: 1, position: 'relative' },
+  webShell: { width: '100%', maxWidth: 980, alignSelf: 'center', flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingTop: 58, paddingBottom: 12 },
   back: { fontSize: 24, fontWeight: '800' },
   title: { fontSize: 20, fontWeight: '900' },
@@ -401,7 +404,7 @@ const s = StyleSheet.create({
   empty: { alignItems: 'center', paddingTop: 40 },
   emptyText: { fontSize: 13, fontWeight: '600' },
   overlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%' },
+  sheet: { width: '100%', maxWidth: 560, alignSelf: 'center', borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%' },
   sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 18, borderBottomWidth: 1 },
   sheetTitle: { fontSize: 17, fontWeight: '900' },
   sheetCancel: { fontSize: 13, fontWeight: '800' },
@@ -413,7 +416,7 @@ const s = StyleSheet.create({
   dueChipText: { fontSize: 12, fontWeight: '800' },
   saveBtn: { borderRadius: 999, paddingVertical: 15, alignItems: 'center' },
   saveBtnText: { fontSize: 15, fontWeight: '800' },
-  statusSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: 40, gap: 12 },
+  statusSheet: { width: '100%', maxWidth: 560, alignSelf: 'center', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 24, paddingBottom: 40, gap: 12 },
   statusOption: { borderWidth: 1.5, borderRadius: 14, paddingVertical: 14, alignItems: 'center' },
   statusOptionText: { fontSize: 15, fontWeight: '900' },
 });

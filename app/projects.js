@@ -1,7 +1,7 @@
 import React, { useState, useCallback } from 'react';
 import {
   View, Text, TextInput, TouchableOpacity, StyleSheet,
-  ScrollView, Alert, Modal,
+  ScrollView, Alert, Modal, Platform,
 } from 'react-native';
 import { Stack, router, useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
@@ -68,6 +68,7 @@ export default function ProjectsScreen() {
       <Stack.Screen options={{ headerShown: false }} />
       <View style={[s.container, { backgroundColor: C.background }]}>
         <AestheticBackground />
+        <View style={Platform.OS === 'web' && s.webShell}>
         <View style={s.header}>
           <TouchableOpacity onPress={() => router.back()} hitSlop={10}>
             <Text style={[s.back, { color: C.text }]}>←</Text>
@@ -160,6 +161,7 @@ export default function ProjectsScreen() {
             );
           })}
         </ScrollView>
+        </View>
 
         <Modal visible={showModal} transparent animationType="slide" onRequestClose={() => setShowModal(false)}>
           <View style={s.modalOverlay}>
@@ -231,6 +233,7 @@ export default function ProjectsScreen() {
 
 const s = StyleSheet.create({
   container: { flex: 1, position: 'relative' },
+  webShell: { width: '100%', maxWidth: 980, alignSelf: 'center', flex: 1 },
   header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingTop: 58, paddingBottom: 12 },
   back: { fontSize: 24, fontWeight: '800' },
   title: { flex: 1, fontSize: 24, fontWeight: '900' },
@@ -278,7 +281,7 @@ const s = StyleSheet.create({
   progressFill: { height: 6, borderRadius: 3 },
   cardMeta: { fontSize: 12, fontWeight: '600' },
   modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
-  modalSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%' },
+  modalSheet: { width: '100%', maxWidth: 560, alignSelf: 'center', borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '85%' },
   modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 18, borderBottomWidth: 1 },
   modalTitle: { fontSize: 17, fontWeight: '900' },
   modalCancel: { fontSize: 13, fontWeight: '800' },
