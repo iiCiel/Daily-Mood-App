@@ -1,7 +1,7 @@
 import { Stack, router } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState, useRef } from 'react';
-import { useColorScheme, AppState } from 'react-native';
+import { useColorScheme, AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import * as LocalAuthentication from 'expo-local-authentication';
@@ -28,7 +28,7 @@ function AppLayout() {
     initLock();
 
     // Handle quick mood from notification action
-    const notifSub = Notifications.addNotificationResponseReceivedListener(async (response) => {
+    const notifSub = Platform.OS === 'web' ? null : Notifications.addNotificationResponseReceivedListener(async (response) => {
       const actionId = response.actionIdentifier;
       const mood = parseInt(actionId);
       if (mood >= 1 && mood <= 5) {
@@ -55,7 +55,7 @@ function AppLayout() {
     });
 
     return () => {
-      notifSub.remove();
+      notifSub?.remove();
       appStateSub.remove();
     };
   }, []);

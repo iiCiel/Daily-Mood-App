@@ -1,7 +1,9 @@
 import * as Notifications from 'expo-notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Platform } from 'react-native';
 
 const TIMER_NOTIF_KEY = 'timer_notif_ids';
+const IS_WEB = Platform.OS === 'web';
 
 function fmtEndTime(date) {
   let h = date.getHours(), m = date.getMinutes();
@@ -13,15 +15,18 @@ function fmtEndTime(date) {
 const REMINDER_KEY = 'reminder_time';
 export const MOOD_CATEGORY = 'MOOD_QUICK_LOG';
 
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: false,
-    shouldSetBadge: false,
-  }),
-});
+if (!IS_WEB) {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowAlert: true,
+      shouldPlaySound: false,
+      shouldSetBadge: false,
+    }),
+  });
+}
 
 export async function registerMoodCategory() {
+  if (IS_WEB || !Notifications.setNotificationCategoryAsync) return;
   await Notifications.setNotificationCategoryAsync(MOOD_CATEGORY, [
     { identifier: '5', buttonTitle: '😄 great' },
     { identifier: '4', buttonTitle: '🙂 good' },
@@ -32,11 +37,13 @@ export async function registerMoodCategory() {
 }
 
 export async function requestPermissions() {
+  if (IS_WEB) return false;
   const { status } = await Notifications.requestPermissionsAsync();
   return status === 'granted';
 }
 
 export async function scheduleReminder(hour, minute) {
+  if (IS_WEB) return false;
   await registerMoodCategory();
   await Notifications.cancelAllScheduledNotificationsAsync();
   await Notifications.scheduleNotificationAsync({
@@ -58,6 +65,7 @@ const MILESTONE_KEY = 'last_milestone';
 const MILESTONES = [3, 7, 14, 30, 50, 100, 365];
 
 export async function checkStreakMilestone(streak) {
+  if (IS_WEB) return;
   if (!MILESTONES.includes(streak)) return;
   const raw = await AsyncStorage.getItem(MILESTONE_KEY);
   const last = raw ? parseInt(raw) : 0;
@@ -77,6 +85,7 @@ export async function checkStreakMilestone(streak) {
 }
 
 export async function showTimerNotification(secondsLeft, taskTitle) {
+  if (IS_WEB) return;
   // Ensure permissions are granted before trying to show anything
   const { status } = await Notifications.getPermissionsAsync();
   if (status !== 'granted') {
@@ -108,6 +117,7 @@ export async function showTimerNotification(secondsLeft, taskTitle) {
 }
 
 export async function cancelTimerNotification() {
+  if (IS_WEB) return;
   try {
     const raw = await AsyncStorage.getItem(TIMER_NOTIF_KEY);
     if (!raw) return;
@@ -128,6 +138,7 @@ export async function getReminders() {
 }
 
 export async function addReminder(hour, minute) {
+  if (IS_WEB) return false;
   const { status } = await Notifications.getPermissionsAsync();
   if (status !== 'granted') {
     const { status: s } = await Notifications.requestPermissionsAsync();
@@ -154,6 +165,7 @@ export async function addReminder(hour, minute) {
 }
 
 export async function removeReminder(hour, minute) {
+  if (IS_WEB) return;
   const reminders = await getReminders();
   const idx = reminders.findIndex(r => r.hour === hour && r.minute === minute);
   if (idx === -1) return;
@@ -172,6 +184,7 @@ export async function getHabitReminder() {
 }
 
 export async function addHabitReminder(hour, minute) {
+  if (IS_WEB) return false;
   const { status } = await Notifications.getPermissionsAsync();
   if (status !== 'granted') {
     const { status: s } = await Notifications.requestPermissionsAsync();
@@ -197,6 +210,7 @@ export async function addHabitReminder(hour, minute) {
 }
 
 export async function removeHabitReminder() {
+  if (IS_WEB) return;
   const existing = await getHabitReminder();
   if (existing?.id) {
     try { await Notifications.cancelScheduledNotificationAsync(existing.id); } catch {}
@@ -205,6 +219,7 @@ export async function removeHabitReminder() {
 }
 
 export async function cancelReminder() {
+  if (IS_WEB) return;
   await Notifications.cancelAllScheduledNotificationsAsync();
   await AsyncStorage.removeItem(REMINDER_KEY);
 }
