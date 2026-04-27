@@ -45,6 +45,7 @@ async function _initDatabase() {
       google_task_id TEXT,
       sync_status TEXT NOT NULL DEFAULT 'local',
       last_synced_at TEXT,
+      deleted_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -87,6 +88,7 @@ async function _initDatabase() {
       google_event_id TEXT,
       sync_status TEXT NOT NULL DEFAULT 'local',
       last_synced_at TEXT,
+      deleted_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
@@ -198,7 +200,12 @@ async function _initDatabase() {
   try { await database.runAsync('ALTER TABLE tasks ADD COLUMN google_task_id TEXT'); } catch {}
   try { await database.runAsync("ALTER TABLE tasks ADD COLUMN sync_status TEXT DEFAULT 'local'"); } catch {}
   try { await database.runAsync('ALTER TABLE tasks ADD COLUMN last_synced_at TEXT'); } catch {}
+  try { await database.runAsync('ALTER TABLE tasks ADD COLUMN deleted_at TEXT'); } catch {}
   try { await database.runAsync('ALTER TABLE tasks ADD COLUMN updated_at TEXT'); } catch {}
+  try { await database.runAsync('ALTER TABLE calendar_events ADD COLUMN google_event_id TEXT'); } catch {}
+  try { await database.runAsync("ALTER TABLE calendar_events ADD COLUMN sync_status TEXT DEFAULT 'local'"); } catch {}
+  try { await database.runAsync('ALTER TABLE calendar_events ADD COLUMN last_synced_at TEXT'); } catch {}
+  try { await database.runAsync('ALTER TABLE calendar_events ADD COLUMN deleted_at TEXT'); } catch {}
   try { await database.runAsync('CREATE INDEX IF NOT EXISTS idx_tasks_list ON tasks(list_id)'); } catch {}
   try { await database.runAsync('CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)'); } catch {}
   try { await database.runAsync('CREATE INDEX IF NOT EXISTS idx_tasks_due ON tasks(due_date)'); } catch {}

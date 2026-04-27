@@ -5,7 +5,8 @@ import {
 } from 'react-native';
 import { Stack, router } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { initSupabase, syncEntries } from '../../src/lib/supabase';
+import { initSupabase, saveSupabaseConfig, syncEntries, SUPABASE_STORAGE_KEYS } from '../../src/lib/supabase';
+import { syncPlannerData } from '../../src/lib/plannerSync';
 import { getUnsyncedEntries, markSynced, getEntries, importFromText, saveEntry } from '../../src/db/database';
 import { useTheme, useSetTheme, useThemePref } from '../../src/context/ThemeContext';
 import {
@@ -25,7 +26,6 @@ import { getAllFocusSessions } from '../../src/db/focusDatabase';
 import { getSavedMeals } from '../../src/db/savedMealsDatabase';
 import * as FileSystem from 'expo-file-system';
 
-const STORAGE_KEYS = { SUPABASE_URL: 'supabase_url', SUPABASE_KEY: 'supabase_anon_key' };
 const APP_VERSION = '1.0.0';
 const PLAY_STORE_URL = 'market://details?id=com.iiciel.moodjournal';
 
@@ -77,8 +77,8 @@ export default function SettingsScreen() {
   }, []);
 
   async function loadSettings() {
-    const url = await AsyncStorage.getItem(STORAGE_KEYS.SUPABASE_URL);
-    const key = await AsyncStorage.getItem(STORAGE_KEYS.SUPABASE_KEY);
+    const url = await AsyncStorage.getItem(SUPABASE_STORAGE_KEYS.URL);
+    const key = await AsyncStorage.getItem(SUPABASE_STORAGE_KEYS.ANON_KEY);
     if (url) setSupabaseUrl(url);
     if (key) setSupabaseKey(key);
     if (url && key) { initSupabase(url, key); setSaved(true); }
@@ -110,9 +110,8 @@ export default function SettingsScreen() {
   }
 
   async function handleSave() {
-    await AsyncStorage.setItem(STORAGE_KEYS.SUPABASE_URL, supabaseUrl);
-    await AsyncStorage.setItem(STORAGE_KEYS.SUPABASE_KEY, supabaseKey);
-    if (supabaseUrl && supabaseKey) { initSupabase(supabaseUrl, supabaseKey); setSaved(true); }
+    const client = await saveSupabaseConfig(supabaseUrl, supabaseKey);
+    if (client) setSaved(true);
     Alert.alert('saved', 'configuration saved.');
   }
 
@@ -120,8 +119,17 @@ export default function SettingsScreen() {
     if (!supabaseUrl || !supabaseKey) { Alert.alert('not configured', 'enter your supabase credentials first.'); return; }
     setSyncing(true);
     try {
-      const result = await syncEntries(getUnsyncedEntries, markSynced);
-      Alert.alert(result.success ? 'synced' : 'sync failed', result.success ? `${result.synced} entries synced.` : result.error);
+      initSupabase(supabaseUrl, supabaseKey);
+      const entries = await syncEntries(getUnsyncedEntries, markSynced);
+      const planner = await syncPlannerData();
+      if (!entries.success || !planner.success) {
+        Alert.alert('sync failed', entries.error || planner.error || 'sync failed.');
+      } else {
+        Alert.alert(
+          'synced',
+          `${entries.synced} journal entries uploaded.\n${planner.pushed} planner changes uploaded.\n${planner.pulled} planner records refreshed.`
+        );
+      }
     } catch { Alert.alert('error', 'sync failed.'); }
     finally { setSyncing(false); }
   }
@@ -506,7 +514,7 @@ export default function SettingsScreen() {
 
         {/* Cloud sync */}
         <SectionTitle label="Cloud Sync" />
-        <Text style={[ss.sectionDesc, { color: C.textSecondary }]}>optional. connect supabase to back up your entries.</Text>
+        <Text style={[ss.sectionDesc, { color: C.textSecondary }]}>connect supabase once, then use the same app on your phone and laptop. planner sync is two-way; journal entries upload for backup.</Text>
         <View style={ss.inputGroup}>
           <TextInput style={[ss.input, { backgroundColor: C.card, borderColor: C.border, color: C.text }]}
             placeholder="supabase url" placeholderTextColor={C.textSecondary}

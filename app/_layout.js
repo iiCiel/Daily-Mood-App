@@ -8,6 +8,7 @@ import * as LocalAuthentication from 'expo-local-authentication';
 import { ThemeProvider, useTheme } from '../src/context/ThemeContext';
 import { saveEntry } from '../src/db/database';
 import { registerMoodCategory } from '../src/notifications';
+import { initSupabaseFromStorage } from '../src/lib/supabase';
 import LockScreen from './lock';
 
 const LOCK_KEY = 'app_lock_enabled';
@@ -23,6 +24,7 @@ function AppLayout() {
   useEffect(() => {
     checkOnboarding();
     registerMoodCategory();
+    initSupabaseFromStorage();
     initLock();
 
     // Handle quick mood from notification action

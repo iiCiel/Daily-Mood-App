@@ -23,7 +23,10 @@ export async function createTask(title, targetPomodoros = 1) {
 
 export async function setTaskPomodoros(id, target) {
   const database = await getDatabase();
-  await database.runAsync('UPDATE tasks SET target_pomodoros = ? WHERE id = ?', [target, id]);
+  await database.runAsync(
+    "UPDATE tasks SET target_pomodoros = ?, sync_status = 'pending', updated_at = ? WHERE id = ? AND deleted_at IS NULL",
+    [target, new Date().toISOString(), id]
+  );
 }
 
 export async function getTaskPomodoroCount(taskId) {

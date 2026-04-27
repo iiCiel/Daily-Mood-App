@@ -3,6 +3,10 @@ import { createClient } from '@supabase/supabase-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 let supabase = null;
+export const SUPABASE_STORAGE_KEYS = {
+  URL: 'supabase_url',
+  ANON_KEY: 'supabase_anon_key',
+};
 
 export function initSupabase(url, anonKey) {
   if (!url || !anonKey) return null;
@@ -37,6 +41,19 @@ export function initSupabase(url, anonKey) {
 
 export function getSupabase() {
   return supabase;
+}
+
+export async function saveSupabaseConfig(url, anonKey) {
+  await AsyncStorage.setItem(SUPABASE_STORAGE_KEYS.URL, url || '');
+  await AsyncStorage.setItem(SUPABASE_STORAGE_KEYS.ANON_KEY, anonKey || '');
+  return initSupabase(url, anonKey);
+}
+
+export async function initSupabaseFromStorage() {
+  const url = await AsyncStorage.getItem(SUPABASE_STORAGE_KEYS.URL);
+  const anonKey = await AsyncStorage.getItem(SUPABASE_STORAGE_KEYS.ANON_KEY);
+  if (!url || !anonKey) return null;
+  return initSupabase(url, anonKey);
 }
 
 export async function syncEntries(getUnsyncedFn, markSyncedFn) {

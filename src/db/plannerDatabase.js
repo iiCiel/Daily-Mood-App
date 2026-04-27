@@ -71,7 +71,7 @@ export async function getProjects() {
       COUNT(DISTINCT t.id) as task_count,
       SUM(CASE WHEN t.completed = 1 THEN 1 ELSE 0 END) as completed_count
     FROM projects p
-    LEFT JOIN tasks t ON t.project_id = p.id
+    LEFT JOIN tasks t ON t.project_id = p.id AND t.deleted_at IS NULL
     WHERE p.archived = 0
     GROUP BY p.id
     ORDER BY CASE p.id WHEN ? THEN 0 ELSE 1 END, p.created_at ASC
@@ -124,7 +124,7 @@ export async function getTaskLists(projectId = null) {
       SUM(CASE WHEN t.completed = 1 THEN 1 ELSE 0 END) as completed_count
     FROM task_lists l
     LEFT JOIN projects p ON p.id = l.project_id
-    LEFT JOIN tasks t ON t.list_id = l.id
+    LEFT JOIN tasks t ON t.list_id = l.id AND t.deleted_at IS NULL
     WHERE ${where}
     GROUP BY l.id
     ORDER BY l.position ASC, l.created_at ASC
@@ -175,7 +175,7 @@ export async function archiveTaskList(id) {
 export async function getPlanningTasks({ listId = null, projectId = null, includeCompleted = true } = {}) {
   const db = await getDatabase();
   const params = [];
-  const filters = ['(l.archived = 0 OR l.id IS NULL)', '(p.archived = 0 OR p.id IS NULL)'];
+  const filters = ['t.deleted_at IS NULL', '(l.archived = 0 OR l.id IS NULL)', '(p.archived = 0 OR p.id IS NULL)'];
   if (listId) {
     filters.push('t.list_id = ?');
     params.push(listId);
@@ -198,7 +198,7 @@ export async function getPlanningTasks({ listId = null, projectId = null, includ
 
 export async function getTaskById(id) {
   const db = await getDatabase();
-  const row = await db.getFirstAsync('SELECT * FROM tasks WHERE id = ?', [id]);
+  const row = await db.getFirstAsync('SELECT * FROM tasks WHERE id = ? AND deleted_at IS NULL', [id]);
   return normalizeTask(row);
 }
 
@@ -213,7 +213,7 @@ export async function createPlanningTask({
   const db = await getDatabase();
   const finalProjectId = projectId || await getListProject(db, listId);
   const pos = await db.getFirstAsync(
-    'SELECT COALESCE(MAX(position), -1) + 1 as next_position FROM tasks WHERE list_id = ?',
+    'SELECT COALESCE(MAX(position), -1) + 1 as next_position FROM tasks WHERE list_id = ? AND deleted_at IS NULL',
     [listId]
   );
   const id = genId();
@@ -276,17 +276,21 @@ export async function togglePlanningTask(id) {
 
 export async function deletePlanningTask(id) {
   const db = await getDatabase();
-  await db.runAsync('DELETE FROM tasks WHERE id = ?', [id]);
+  const now = nowIso();
+  await db.runAsync(
+    "UPDATE tasks SET deleted_at = ?, sync_status = 'pending', updated_at = ? WHERE id = ?",
+    [now, now, id]
+  );
 }
 
 export async function moveTask(id, direction) {
   const db = await getDatabase();
-  const task = await db.getFirstAsync('SELECT id, list_id, position FROM tasks WHERE id = ?', [id]);
+  const task = await db.getFirstAsync('SELECT id, list_id, position FROM tasks WHERE id = ? AND deleted_at IS NULL', [id]);
   if (!task) return;
   const operator = direction === 'up' ? '<' : '>';
   const order = direction === 'up' ? 'DESC' : 'ASC';
   const other = await db.getFirstAsync(
-    `SELECT id, position FROM tasks WHERE list_id = ? AND position ${operator} ? ORDER BY position ${order} LIMIT 1`,
+    `SELECT id, position FROM tasks WHERE list_id = ? AND deleted_at IS NULL AND position ${operator} ? ORDER BY position ${order} LIMIT 1`,
     [task.list_id, task.position || 0]
   );
   if (!other) return;
@@ -313,7 +317,7 @@ export async function setTaskOrder(listId, orderedIds = []) {
     await db.runAsync(
       `UPDATE tasks
        SET position = ?, sync_status = 'pending', updated_at = ?
-       WHERE id = ? AND list_id = ?`,
+       WHERE id = ? AND list_id = ? AND deleted_at IS NULL`,
       [i, now, orderedIds[i], listId]
     );
   }
@@ -326,7 +330,7 @@ export async function getTodayPlan(date) {
     FROM tasks t
     LEFT JOIN task_lists l ON l.id = t.list_id
     LEFT JOIN projects p ON p.id = t.project_id
-    WHERE t.completed = 0 AND t.due_date IS NOT NULL AND t.due_date <= ?
+    WHERE t.deleted_at IS NULL AND t.completed = 0 AND t.due_date IS NOT NULL AND t.due_date <= ?
       AND (l.archived = 0 OR l.id IS NULL)
       AND (p.archived = 0 OR p.id IS NULL)
     ORDER BY t.due_date ASC, t.position ASC
@@ -335,7 +339,7 @@ export async function getTodayPlan(date) {
     SELECT e.*, p.name as project_name, p.color as project_color
     FROM calendar_events e
     LEFT JOIN projects p ON p.id = e.project_id
-    WHERE e.event_date = ? AND (p.archived = 0 OR p.id IS NULL)
+    WHERE e.deleted_at IS NULL AND e.event_date = ? AND (p.archived = 0 OR p.id IS NULL)
     ORDER BY e.all_day DESC, e.start_at ASC, e.created_at ASC
   `, [date]);
   return { tasks: tasks.map(normalizeTask), events };
@@ -349,14 +353,14 @@ export async function getCalendarItemsForMonth(year, month) {
     FROM tasks t
     LEFT JOIN task_lists l ON l.id = t.list_id
     LEFT JOIN projects p ON p.id = t.project_id
-    WHERE t.due_date LIKE ? || '%' AND (l.archived = 0 OR l.id IS NULL) AND (p.archived = 0 OR p.id IS NULL)
+    WHERE t.deleted_at IS NULL AND t.due_date LIKE ? || '%' AND (l.archived = 0 OR l.id IS NULL) AND (p.archived = 0 OR p.id IS NULL)
     ORDER BY t.due_date ASC, t.completed ASC, t.position ASC
   `, [prefix]);
   const events = await db.getAllAsync(`
     SELECT e.*, p.name as project_name, p.color as project_color
     FROM calendar_events e
     LEFT JOIN projects p ON p.id = e.project_id
-    WHERE e.event_date LIKE ? || '%' AND (p.archived = 0 OR p.id IS NULL)
+    WHERE e.deleted_at IS NULL AND e.event_date LIKE ? || '%' AND (p.archived = 0 OR p.id IS NULL)
     ORDER BY e.event_date ASC, e.all_day DESC, e.start_at ASC
   `, [prefix]);
   return { tasks: tasks.map(normalizeTask), events };
@@ -385,7 +389,11 @@ export async function createCalendarEvent({
 
 export async function deleteCalendarEvent(id) {
   const db = await getDatabase();
-  await db.runAsync('DELETE FROM calendar_events WHERE id = ?', [id]);
+  const now = nowIso();
+  await db.runAsync(
+    "UPDATE calendar_events SET deleted_at = ?, sync_status = 'pending', updated_at = ? WHERE id = ?",
+    [now, now, id]
+  );
 }
 
 export async function getAllPlannerEntries(limit = 2000) {
@@ -401,9 +409,9 @@ export async function getPlanningSummary(date) {
   const db = await getDatabase();
   const row = await db.getFirstAsync(`
     SELECT
-      (SELECT COUNT(*) FROM tasks WHERE completed = 0) as open_tasks,
-      (SELECT COUNT(*) FROM tasks WHERE completed = 0 AND due_date IS NOT NULL AND due_date <= ?) as due_tasks,
-      (SELECT COUNT(*) FROM calendar_events WHERE event_date = ?) as today_events,
+      (SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND completed = 0) as open_tasks,
+      (SELECT COUNT(*) FROM tasks WHERE deleted_at IS NULL AND completed = 0 AND due_date IS NOT NULL AND due_date <= ?) as due_tasks,
+      (SELECT COUNT(*) FROM calendar_events WHERE deleted_at IS NULL AND event_date = ?) as today_events,
       (SELECT COUNT(*) FROM projects WHERE archived = 0 AND status = 'active') as active_projects
   `, [date, date]);
   return {
