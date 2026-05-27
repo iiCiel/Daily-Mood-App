@@ -1,22 +1,42 @@
-import React, { useState, useCallback } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity, StyleSheet,
-  ScrollView, Alert, Modal, Dimensions,
+  Alert,
+  Animated,
+  Dimensions,
+  KeyboardAvoidingView,
+  Modal,
+  PanResponder,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { Stack, router, useFocusEffect } from 'expo-router';
 import * as Haptics from 'expo-haptics';
 import { useTheme } from '../src/context/ThemeContext';
-import AestheticBackground from '../src/components/AestheticBackground';
 import TaskKanbanBoard from '../src/components/TaskKanbanBoard';
 import {
-  getTaskLists, createTaskList, archiveTaskList,
-  getPlanningTasks, createPlanningTask, togglePlanningTask,
-  deletePlanningTask, updatePlanningTask, updateTaskStatus,
+  archiveTaskList,
+  createPlanningTask,
+  createTaskList,
+  deleteTaskList,
+  deletePlanningTask,
+  getPlanningTasks,
+  getTaskLists,
+  setTaskOrder,
+  togglePlanningTask,
+  updatePlanningTask,
+  updateTaskStatus,
 } from '../src/db/plannerDatabase';
 
 const { width: SCREEN_W } = Dimensions.get('window');
-const CELL_W = Math.floor((SCREEN_W - 48) / 7);
-const LIST_COLORS = ['#4A7856', '#89B4D4', '#C5A8E8', '#F4A56A', '#F9C74F', '#6CC97C', '#D9713E'];
+const CELL_W = Math.floor((SCREEN_W - 40 - 12) / 7);
+const DRAG_ROW_HEIGHT = 86;
+const LIST_COLORS = ['#2563EB', '#0D9488', '#7C3AED', '#F97316', '#16A34A', '#E5484D', '#111827'];
 
 function todayStr() {
   const d = new Date();
@@ -24,18 +44,18 @@ function todayStr() {
 }
 
 function shiftDate(s, days) {
-  const d = new Date(s + 'T00:00:00');
+  const d = new Date(`${s}T00:00:00`);
   d.setDate(d.getDate() + days);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 function fmtDue(dateStr) {
-  if (!dateStr) return '';
+  if (!dateStr) return 'no date';
   const today = todayStr();
   if (dateStr === today) return 'today';
   if (dateStr === shiftDate(today, 1)) return 'tomorrow';
   if (dateStr < today) return 'overdue';
-  const d = new Date(dateStr + 'T00:00:00');
+  const d = new Date(`${dateStr}T00:00:00`);
   return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 }
 
@@ -44,47 +64,60 @@ function buildCalGrid(year, month) {
   const grid = [];
   for (let i = 0; i < first.getDay(); i++) grid.push(null);
   const days = new Date(year, month, 0).getDate();
-  for (let d = 1; d <= days; d++)
+  for (let d = 1; d <= days; d++) {
     grid.push(`${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+  }
   while (grid.length % 7 !== 0) grid.push(null);
   return grid;
 }
 
 function groupTasks(tasks, today) {
-  const tom = shiftDate(today, 1);
+  const tomorrow = shiftDate(today, 1);
   const week = shiftDate(today, 7);
   return {
-    overdue:  tasks.filter(t => !t.completed && t.due_date && t.due_date < today),
-    today:    tasks.filter(t => !t.completed && t.due_date === today),
-    tomorrow: tasks.filter(t => !t.completed && t.due_date === tom),
-    thisWeek: tasks.filter(t => !t.completed && t.due_date > tom && t.due_date <= week),
-    later:    tasks.filter(t => !t.completed && t.due_date && t.due_date > week),
-    noDue:    tasks.filter(t => !t.completed && !t.due_date),
-    done:     tasks.filter(t => !!t.completed),
+    priority: tasks.filter((t) => !t.completed && t.due_date && t.due_date <= today),
+    next: tasks.filter((t) => !t.completed && t.due_date && t.due_date > today && t.due_date <= week),
+    open: tasks.filter((t) => !t.completed && (!t.due_date || t.due_date > week)),
+    doing: tasks.filter((t) => !t.completed && t.status === 'doing'),
+    tomorrow: tasks.filter((t) => !t.completed && t.due_date === tomorrow),
+    done: tasks.filter((t) => !!t.completed),
   };
+}
+
+function clampIndex(value, max) {
+  return Math.max(0, Math.min(value, max));
+}
+
+function reorderItems(items, fromIndex, toIndex) {
+  const next = [...items];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
 }
 
 export default function TasksScreen({ isTab = false }) {
   const C = useTheme();
   const today = todayStr();
-  const nowD = new Date();
+  const now = new Date();
 
   const [lists, setLists] = useState([]);
-  const [selectedListId, setSelectedListId] = useState('all');
+  const [selectedListId, setSelectedListId] = useState('focus-list');
   const [tasks, setTasks] = useState([]);
   const [viewMode, setViewMode] = useState('board');
 
-  const [calYear, setCalYear] = useState(nowD.getFullYear());
-  const [calMonth, setCalMonth] = useState(nowD.getMonth() + 1);
+  const [calYear, setCalYear] = useState(now.getFullYear());
+  const [calMonth, setCalMonth] = useState(now.getMonth() + 1);
   const [calSelected, setCalSelected] = useState(today);
 
   const [showAdd, setShowAdd] = useState(false);
   const [addTitle, setAddTitle] = useState('');
   const [addListId, setAddListId] = useState('focus-list');
-  const [addDue, setAddDue] = useState('');
+  const [addDue, setAddDue] = useState(today);
   const [addNotes, setAddNotes] = useState('');
   const [addPoms, setAddPoms] = useState('1');
+  const [addStatus, setAddStatus] = useState('todo');
   const [saving, setSaving] = useState(false);
+
   const [editingTask, setEditingTask] = useState(null);
   const [editTitle, setEditTitle] = useState('');
   const [editListId, setEditListId] = useState('');
@@ -95,42 +128,79 @@ export default function TasksScreen({ isTab = false }) {
   const [showManage, setShowManage] = useState(false);
   const [newListName, setNewListName] = useState('');
   const [newListColor, setNewListColor] = useState(LIST_COLORS[0]);
+  const [actionTask, setActionTask] = useState(null);
+  const [pendingDeleteTask, setPendingDeleteTask] = useState(null);
+  const [pendingArchiveList, setPendingArchiveList] = useState(null);
+  const [pendingDeleteList, setPendingDeleteList] = useState(null);
 
-  useFocusEffect(useCallback(() => { load(); }, []));
+  useFocusEffect(useCallback(() => {
+    load();
+  }, [selectedListId]));
 
   async function load() {
-    const [ls, ts] = await Promise.all([
-      getTaskLists(),
-      getPlanningTasks({ listId: selectedListId === 'all' ? null : selectedListId, includeCompleted: true, orderByPosition: true }),
-    ]);
+    await loadForList(selectedListId);
+  }
+
+  async function loadForList(listId) {
+    const ls = await getTaskLists();
+    const resolvedListId = listId === 'all' || ls.some((list) => list.id === listId)
+      ? listId
+      : (ls[0]?.id || 'all');
+    const ts = await getPlanningTasks({
+      listId: resolvedListId === 'all' ? null : resolvedListId,
+      includeCompleted: true,
+      orderByPosition: true,
+    });
     setLists(ls);
     setTasks(ts);
-    if (ls.length && addListId === 'focus-list' && !ls.find(l => l.id === 'focus-list')) {
+    if (resolvedListId !== selectedListId) {
+      setSelectedListId(resolvedListId);
+    }
+    if (resolvedListId !== 'all') {
+      setAddListId(resolvedListId);
+    } else if (ls.length && !ls.find((list) => list.id === addListId)) {
       setAddListId(ls[0].id);
     }
   }
 
+  function openAddTask(status = 'todo') {
+    setAddStatus(status);
+    setAddListId(selectedListId === 'all' ? (lists[0]?.id || addListId) : selectedListId);
+    setShowAdd(true);
+  }
+
+  async function refreshList(listId = selectedListId) {
+    await loadForList(listId);
+  }
+
   async function selectList(id) {
     setSelectedListId(id);
-    const ts = await getPlanningTasks({ listId: id === 'all' ? null : id, includeCompleted: true, orderByPosition: true });
-    setTasks(ts);
+    await loadForList(id);
   }
 
   async function handleToggle(task) {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     await togglePlanningTask(task.id);
-    await load();
+    await refreshList();
   }
 
   function confirmDelete(task) {
-    Alert.alert('delete task', `"${task.title}"?`, [
-      { text: 'cancel', style: 'cancel' },
-      { text: 'delete', style: 'destructive', onPress: async () => { await deletePlanningTask(task.id); await load(); } },
-    ]);
+    setActionTask(null);
+    setPendingDeleteTask(task);
   }
 
-  async function handleAddTask() {
-    if (!addTitle.trim()) { Alert.alert('title required', ''); return; }
+  async function handleDeleteConfirmed() {
+    if (!pendingDeleteTask) return;
+    await deletePlanningTask(pendingDeleteTask.id);
+    setPendingDeleteTask(null);
+    await refreshList();
+  }
+
+  async function handleAddTask(statusOverride = addStatus) {
+    if (!addTitle.trim()) {
+      Alert.alert('Title required', 'Add a short task title first.');
+      return;
+    }
     setSaving(true);
     try {
       await createPlanningTask({
@@ -138,13 +208,20 @@ export default function TasksScreen({ isTab = false }) {
         listId: addListId,
         dueDate: addDue || null,
         notes: addNotes || '',
-        targetPomodoros: parseInt(addPoms) || 1,
+        targetPomodoros: parseInt(addPoms, 10) || 1,
+        status: statusOverride,
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-      setAddTitle(''); setAddDue(''); setAddNotes(''); setAddPoms('1');
+      setAddTitle('');
+      setAddDue(today);
+      setAddNotes('');
+      setAddPoms('1');
+      setAddStatus('todo');
       setShowAdd(false);
-      await load();
-    } finally { setSaving(false); }
+      await refreshList();
+    } finally {
+      setSaving(false);
+    }
   }
 
   function openEditTask(task) {
@@ -165,11 +242,11 @@ export default function TasksScreen({ isTab = false }) {
         listId: editListId,
         dueDate: editDue || null,
         notes: editNotes || '',
-        targetPomodoros: parseInt(editPoms) || 1,
+        targetPomodoros: parseInt(editPoms, 10) || 1,
       });
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       setEditingTask(null);
-      await load();
+      await refreshList();
     } finally {
       setSaving(false);
     }
@@ -178,653 +255,1103 @@ export default function TasksScreen({ isTab = false }) {
   async function handleStatusChange(task, status) {
     await updateTaskStatus(task.id, status);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    await load();
+    await refreshList();
   }
 
   async function handleCreateList() {
     if (!newListName.trim()) return;
-    await createTaskList({ title: newListName.trim(), color: newListColor });
+    const id = await createTaskList({ title: newListName.trim(), color: newListColor });
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setNewListName('');
+    setSelectedListId(id);
+    setAddListId(id);
+    await loadForList(id);
+  }
+
+  async function handleArchiveConfirmed() {
+    if (!pendingArchiveList) return;
+    const archivedId = pendingArchiveList.id;
+    const nextSelectedId = selectedListId === archivedId ? (lists.find((list) => list.id !== archivedId)?.id || 'all') : selectedListId;
+    await archiveTaskList(archivedId);
+    setPendingArchiveList(null);
+    if (nextSelectedId !== selectedListId) setSelectedListId(nextSelectedId);
+    await loadForList(nextSelectedId);
+  }
+
+  async function handleDeleteListConfirmed() {
+    if (!pendingDeleteList) return;
+    const deletedId = pendingDeleteList.id;
+    const nextSelectedId = selectedListId === deletedId ? (lists.find((list) => list.id !== deletedId)?.id || 'all') : selectedListId;
+    await deleteTaskList(deletedId);
+    setPendingDeleteList(null);
+    if (nextSelectedId !== selectedListId) setSelectedListId(nextSelectedId);
+    await loadForList(nextSelectedId);
+  }
+
+  async function handleReorderSection(sectionTasks, nextSectionTasks) {
+    if (!sectionTasks.length || !nextSectionTasks.length) return;
+
+    const sectionIds = new Set(sectionTasks.map((task) => task.id));
+    const nextSectionQueue = [...nextSectionTasks];
+    const nextTasks = tasks.map((task) => (sectionIds.has(task.id) ? nextSectionQueue.shift() : task));
+
+    setTasks(nextTasks);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    await setTaskOrder(selectedListId === 'all' ? null : selectedListId, nextTasks.map((task) => task.id));
     await load();
   }
 
-  const grouped = groupTasks(tasks, today);
+  const grouped = useMemo(() => groupTasks(tasks, today), [tasks, today]);
+  const openTasks = tasks.filter((task) => !task.completed);
+  const dueNow = grouped.priority.length;
+  const selectedList = selectedListId === 'all' ? null : lists.find((list) => list.id === selectedListId);
+  const boardTitle = selectedList?.title || 'All tasks';
+  const boardColor = selectedList?.color || C.primary;
+  const doneCount = tasks.filter((task) => task.completed).length;
+  const waitingCount = tasks.filter((task) => !task.completed && task.status === 'waiting').length;
 
   const calGrid = buildCalGrid(calYear, calMonth);
   const calTaskMap = {};
-  tasks.filter(t => t.due_date && !t.completed).forEach(t => {
-    if (!calTaskMap[t.due_date]) calTaskMap[t.due_date] = [];
-    calTaskMap[t.due_date].push(t);
+  tasks.filter((task) => task.due_date && !task.completed).forEach((task) => {
+    if (!calTaskMap[task.due_date]) calTaskMap[task.due_date] = [];
+    calTaskMap[task.due_date].push(task);
   });
   const calDayTasks = calTaskMap[calSelected] || [];
-
-  const openTasks = tasks.filter(t => !t.completed);
-  const dueToday = openTasks.filter(t => t.due_date && t.due_date <= today).length;
-  const selectedList = selectedListId === 'all' ? null : lists.find(list => list.id === selectedListId);
-  const heroColor = selectedList?.color || C.primary;
 
   return (
     <>
       <Stack.Screen options={{ headerShown: false }} />
       <View style={[s.container, { backgroundColor: C.background }]}>
-        <AestheticBackground />
-
-        {/* Header */}
-        <View style={s.header}>
-          {!isTab && (
-            <TouchableOpacity onPress={() => router.back()} hitSlop={10}>
-              <Text style={[s.back, { color: C.text }]}>←</Text>
-            </TouchableOpacity>
-          )}
-          <Text style={[s.title, { color: C.text }]}>tasks</Text>
-          <View style={s.headerRight}>
-            <TouchableOpacity
-              style={[s.iconBtn, { backgroundColor: C.card }]}
-              onPress={() => setViewMode(v => v === 'board' ? 'calendar' : 'board')}
-              activeOpacity={0.75}
-            >
-              <Text style={{ fontSize: 14 }}>{viewMode === 'board' ? 'cal' : 'kan'}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[s.addBtn, { backgroundColor: C.accent }]}
-              onPress={() => setShowAdd(true)}
-              activeOpacity={0.8}
-            >
-              <Text style={[s.addBtnText, { color: C.background }]}>+ add</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        <View style={[s.heroCard, { backgroundColor: heroColor }]}>
-          <View style={s.heroGlow} />
-          <View>
-            <Text style={s.heroKicker}>{selectedList?.title || 'all lists'}</Text>
-            <Text style={s.heroTitle}>{openTasks.length}</Text>
-            <Text style={s.heroSub}>{openTasks.length === 1 ? 'open task' : 'open tasks'}</Text>
-          </View>
-          <View style={s.heroStats}>
-            <View style={s.heroPill}>
-              <Text style={s.heroPillValue}>{dueToday}</Text>
-              <Text style={s.heroPillLabel}>due</Text>
-            </View>
-            <View style={s.heroPill}>
-              <Text style={s.heroPillValue}>{grouped.done.length}</Text>
-              <Text style={s.heroPillLabel}>done</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* List chips */}
         <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={s.chipsRow}
-          style={s.chipsWrap}
-        >
-          <TouchableOpacity
-            style={[s.chip, { backgroundColor: C.card }, selectedListId === 'all' && { backgroundColor: C.accent }]}
-            onPress={() => selectList('all')}
-          >
-            <Text style={[s.chipText, { color: selectedListId === 'all' ? C.background : C.textSecondary }]}>All</Text>
-          </TouchableOpacity>
-          {lists.map(list => (
-            <TouchableOpacity
-              key={list.id}
-              style={[s.chip, { backgroundColor: C.card }, selectedListId === list.id && { backgroundColor: list.color || C.accent }]}
-              onPress={() => selectList(list.id)}
-            >
-              <Text style={[s.chipText, { color: selectedListId === list.id ? '#FFFFFF' : C.textSecondary }]}>
-                {list.title}
-              </Text>
-              {list.task_count > 0 && (
-                <Text style={[s.chipCount, { color: selectedListId === list.id ? 'rgba(255,255,255,0.8)' : C.textSecondary }]}>
-                  {' '}{list.task_count}
-                </Text>
-              )}
-            </TouchableOpacity>
-          ))}
-          <TouchableOpacity style={[s.chip, { backgroundColor: C.card, borderStyle: 'dashed', borderColor: C.border }]} onPress={() => setShowManage(true)}>
-            <Text style={[s.chipText, { color: C.textSecondary }]}>+ list</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={s.projectsLink} onPress={() => router.push('/projects')}>
-            <Text style={[s.projectsLinkText, { color: C.accent }]}>Projects →</Text>
-          </TouchableOpacity>
-        </ScrollView>
-
-        <ScrollView
+          style={s.scroll}
           contentContainerStyle={s.content}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
         >
-          {/* --- BOARD VIEW --- */}
-          {viewMode !== 'calendar' && (
+          <View style={s.header}>
+            {!isTab && (
+              <TouchableOpacity style={[s.backBtn, { backgroundColor: C.card, borderColor: C.border }]} onPress={() => router.back()}>
+                <Ionicons name="chevron-back" size={20} color={C.text} />
+              </TouchableOpacity>
+            )}
+            <View style={s.headerTitleWrap}>
+              <Text style={[s.kicker, { color: C.textSecondary }]}>
+                {lists.length} lists · {openTasks.length} open
+              </Text>
+              <Text style={[s.title, { color: C.text }]}>Tasks</Text>
+            </View>
+            <View style={s.headerActions}>
+              <TouchableOpacity
+                style={[s.iconBtn, { backgroundColor: C.card, borderColor: C.border }]}
+                onPress={() => setShowManage(true)}
+                activeOpacity={0.75}
+              >
+                <Ionicons name="folder-open-outline" size={18} color={C.textSecondary} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[s.primaryIconBtn, { backgroundColor: C.text }]}
+                onPress={() => openAddTask('todo')}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="add" size={22} color={C.background} />
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={[s.boardCover, { borderColor: C.border }]}>
+            <View style={[s.coverBlock, s.coverBlockOne]} />
+            <View style={[s.coverBlock, s.coverBlockTwo]} />
+            <View style={[s.coverBlock, s.coverBlockThree]} />
+          </View>
+
+          <View style={s.pageTitleRow}>
+            <View style={[s.pageIcon, { backgroundColor: `${boardColor}18` }]}>
+              <Ionicons name="albums-outline" size={25} color={boardColor} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[s.pageTitle, { color: C.text }]} numberOfLines={1}>{boardTitle}</Text>
+              <Text style={[s.pageMeta, { color: C.textSecondary }]} numberOfLines={1}>
+                {dueNow} due · {waitingCount} waiting · {doneCount} done
+              </Text>
+            </View>
+          </View>
+
+          <View style={[s.quickAdd, { backgroundColor: C.card, borderColor: C.border }]}>
+            <Ionicons name="add" size={18} color={C.primary} />
+            <TextInput
+              style={[s.quickInput, { color: C.text }]}
+              placeholder={`Add to ${boardTitle}`}
+              placeholderTextColor={C.textSecondary}
+              value={addTitle}
+              onChangeText={setAddTitle}
+              returnKeyType="done"
+              onSubmitEditing={() => handleAddTask('todo')}
+            />
+            <TouchableOpacity
+              style={[s.quickBtn, { backgroundColor: addTitle.trim() ? C.primary : C.panel || C.background }]}
+              onPress={() => handleAddTask('todo')}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="arrow-forward" size={17} color={addTitle.trim() ? C.white : C.textSecondary} />
+            </TouchableOpacity>
+          </View>
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chipsRow}>
+            {lists.map((list) => (
+              <ListChip
+                key={list.id}
+                C={C}
+                active={selectedListId === list.id}
+                label={list.title}
+                count={list.task_count}
+                color={list.color || C.primary}
+                onPress={() => selectList(list.id)}
+              />
+            ))}
+            <ListChip C={C} active={selectedListId === 'all'} label="All lists" onPress={() => selectList('all')} />
+            <TouchableOpacity style={[s.manageChip, { backgroundColor: C.card, borderColor: C.border }]} onPress={() => setShowManage(true)}>
+              <Ionicons name="add" size={16} color={C.textSecondary} />
+              <Text style={[s.manageChipText, { color: C.textSecondary }]}>New list</Text>
+            </TouchableOpacity>
+          </ScrollView>
+
+          <View style={[s.segmented, { backgroundColor: C.card, borderColor: C.border }]}>
+            {[
+              ['stack', 'Stack', 'list-outline'],
+              ['board', 'Board', 'grid-outline'],
+              ['calendar', 'Calendar', 'calendar-outline'],
+            ].map(([key, label, icon]) => {
+              const active = viewMode === key;
+              return (
+                <TouchableOpacity
+                  key={key}
+                  style={[s.segmentBtn, active && { backgroundColor: C.text }]}
+                  onPress={() => setViewMode(key)}
+                >
+                  <Ionicons name={icon} size={15} color={active ? C.background : C.textSecondary} />
+                  <Text style={[s.segmentText, { color: active ? C.background : C.textSecondary }]}>{label}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {viewMode === 'stack' && (
+            <View style={s.stackView}>
+              <TaskSection
+                C={C}
+                title="Now"
+                subtitle="Overdue and today"
+                color={C.danger}
+                tasks={grouped.priority}
+                empty="Nothing urgent."
+                onPress={openEditTask}
+                onToggle={handleToggle}
+                onDelete={confirmDelete}
+                onStatusChange={handleStatusChange}
+                onOpenActions={setActionTask}
+                onReorder={handleReorderSection}
+              />
+              <TaskSection
+                C={C}
+                title="Next"
+                subtitle="This week"
+                color={C.primary}
+                tasks={grouped.next}
+                empty="The week is clear."
+                onPress={openEditTask}
+                onToggle={handleToggle}
+                onDelete={confirmDelete}
+                onStatusChange={handleStatusChange}
+                onOpenActions={setActionTask}
+                onReorder={handleReorderSection}
+              />
+              <TaskSection
+                C={C}
+                title="Backlog"
+                subtitle="No date or later"
+                color={C.teal || C.success}
+                tasks={grouped.open}
+                empty="No loose ends."
+                onPress={openEditTask}
+                onToggle={handleToggle}
+                onDelete={confirmDelete}
+                onStatusChange={handleStatusChange}
+                onOpenActions={setActionTask}
+                onReorder={handleReorderSection}
+              />
+              {grouped.done.length > 0 && (
+                <TaskSection
+                  C={C}
+                  title="Done"
+                  subtitle="Completed"
+                  color={C.success}
+                  tasks={grouped.done.slice(0, 8)}
+                  empty=""
+                  onPress={openEditTask}
+                  onToggle={handleToggle}
+                  onDelete={confirmDelete}
+                  onStatusChange={handleStatusChange}
+                  onOpenActions={setActionTask}
+                  onReorder={handleReorderSection}
+                  muted
+                />
+              )}
+            </View>
+          )}
+
+          {viewMode === 'board' && (
             <TaskKanbanBoard
               tasks={tasks}
               C={C}
               showList={selectedListId === 'all'}
-              emptyText="drop work here"
+              emptyText="Drop a task here"
               onPress={openEditTask}
               onToggle={handleToggle}
               onDelete={confirmDelete}
               onStatusChange={handleStatusChange}
+              onOpenActions={setActionTask}
+              onAddTask={openAddTask}
             />
           )}
 
-          {/* --- CALENDAR VIEW --- */}
           {viewMode === 'calendar' && (
-            <>
-              <View style={[s.calCard, { backgroundColor: C.card }]}>
-                <View style={s.calNavRow}>
-                  <TouchableOpacity onPress={() => { const d = new Date(calYear, calMonth - 2, 1); setCalYear(d.getFullYear()); setCalMonth(d.getMonth() + 1); }} hitSlop={10}>
-                    <Text style={[s.calNavBtn, { color: C.text }]}>‹</Text>
-                  </TouchableOpacity>
-                  <Text style={[s.calMonthLabel, { color: C.text }]}>
-                    {new Date(calYear, calMonth - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' }).toLowerCase()}
-                  </Text>
-                  <TouchableOpacity onPress={() => { const d = new Date(calYear, calMonth, 1); setCalYear(d.getFullYear()); setCalMonth(d.getMonth() + 1); }} hitSlop={10}>
-                    <Text style={[s.calNavBtn, { color: C.text }]}>›</Text>
-                  </TouchableOpacity>
-                </View>
-
-                <View style={s.calDowRow}>
-                  {['S','M','T','W','T','F','S'].map((d, i) => (
-                    <Text key={i} style={[s.calDow, { color: C.textSecondary, width: CELL_W }]}>{d}</Text>
-                  ))}
-                </View>
-
-                <View style={s.calGrid}>
-                  {calGrid.map((date, i) => {
-                    if (!date) return <View key={i} style={{ width: CELL_W, height: 44 }} />;
-                    const isToday = date === today;
-                    const isSelected = date === calSelected;
-                    const dotTasks = calTaskMap[date] || [];
-                    return (
-                      <TouchableOpacity
-                        key={date}
-                        style={[
-                          s.calCell,
-                          { width: CELL_W, height: 44 },
-                          isSelected && { backgroundColor: C.accent, borderRadius: 10 },
-                          !isSelected && isToday && { borderWidth: 1, borderColor: C.accent, borderRadius: 10 },
-                        ]}
-                        onPress={() => setCalSelected(date)}
-                        activeOpacity={0.7}
-                      >
-                        <Text style={[s.calDayNum, { color: isSelected ? C.background : C.text }]}>
-                          {parseInt(date.slice(8))}
-                        </Text>
-                        {dotTasks.length > 0 && (
-                          <View style={s.calDots}>
-                            {dotTasks.slice(0, 3).map((t, di) => (
-                              <View key={di} style={[s.calDot, { backgroundColor: isSelected ? C.background : (lists.find(l => l.id === t.list_id)?.color || C.primary) }]} />
-                            ))}
-                          </View>
-                        )}
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </View>
-
-              {calDayTasks.length > 0 ? (
-                <View style={s.section}>
-                  <Text style={[s.sectionLabel, { color: C.primary }]}>
-                    {calSelected === today ? 'today' : new Date(calSelected + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }).toLowerCase()}
-                  </Text>
-                  {calDayTasks.map(task => (
-                    <TaskRow key={task.id} task={task} C={C} selectedListId={selectedListId} onToggle={() => handleToggle(task)}
-                      onPress={() => openEditTask(task)}
-                      onLongPress={() => Alert.alert(task.title, null, [
-                        { text: 'delete', style: 'destructive', onPress: () => confirmDelete(task) },
-                        { text: 'cancel', style: 'cancel' },
-                      ])}
-                    />
-                  ))}
-                </View>
-              ) : (
-                <Text style={[s.emptySub, { color: C.textSecondary, textAlign: 'center', marginTop: 16 }]}>
-                  no tasks due on this day
-                </Text>
-              )}
-            </>
+            <CalendarView
+              C={C}
+              lists={lists}
+              today={today}
+              calYear={calYear}
+              calMonth={calMonth}
+              setCalYear={setCalYear}
+              setCalMonth={setCalMonth}
+              calSelected={calSelected}
+              setCalSelected={setCalSelected}
+              calGrid={calGrid}
+              calTaskMap={calTaskMap}
+              calDayTasks={calDayTasks}
+              onPressTask={openEditTask}
+              onToggleTask={handleToggle}
+              onDeleteTask={confirmDelete}
+              onStatusChangeTask={handleStatusChange}
+              onOpenActionsTask={setActionTask}
+              onReorderTasks={handleReorderSection}
+            />
           )}
         </ScrollView>
 
-        {/* --- ADD TASK MODAL --- */}
-        <Modal visible={showAdd} transparent animationType="slide" onRequestClose={() => setShowAdd(false)}>
-          <View style={s.modalOverlay}>
-            <View style={[s.modalSheet, { backgroundColor: C.card }]}>
-              <View style={[s.modalHeader, { borderBottomColor: C.border }]}>
-                <Text style={[s.modalTitle, { color: C.text }]}>new task</Text>
-                <TouchableOpacity onPress={() => setShowAdd(false)}>
-                  <Text style={[s.modalCancel, { color: C.textSecondary }]}>cancel</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView contentContainerStyle={s.modalContent} keyboardShouldPersistTaps="handled">
-                <TextInput
-                  style={[s.input, { color: C.text, borderColor: C.border, backgroundColor: C.background }]}
-                  placeholder="task title"
-                  placeholderTextColor={C.textSecondary}
-                  value={addTitle}
-                  onChangeText={setAddTitle}
-                  autoFocus
-                />
+        <TaskFormModal
+          visible={showAdd}
+          C={C}
+          title="New task"
+          saving={saving}
+          lists={lists}
+          taskTitle={addTitle}
+          setTaskTitle={setAddTitle}
+          listId={addListId}
+          setListId={setAddListId}
+          due={addDue}
+          setDue={setAddDue}
+          notes={addNotes}
+          setNotes={setAddNotes}
+          poms={addPoms}
+          setPoms={setAddPoms}
+          onClose={() => {
+            setShowAdd(false);
+            setAddStatus('todo');
+          }}
+          onSave={() => handleAddTask()}
+          saveLabel="Add task"
+          today={today}
+        />
 
-                <Text style={[s.fieldLabel, { color: C.textSecondary }]}>list</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
-                  {lists.map(list => (
-                    <TouchableOpacity
-                      key={list.id}
-                      style={[s.listChip, { borderColor: list.color || C.border, backgroundColor: addListId === list.id ? (list.color || C.accent) : C.background }]}
-                      onPress={() => setAddListId(list.id)}
-                    >
-                      <Text style={[s.listChipText, { color: addListId === list.id ? '#fff' : C.textSecondary }]}>{list.title}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
+        <TaskFormModal
+          visible={!!editingTask}
+          C={C}
+          title="Edit task"
+          saving={saving}
+          lists={lists}
+          taskTitle={editTitle}
+          setTaskTitle={setEditTitle}
+          listId={editListId}
+          setListId={setEditListId}
+          due={editDue}
+          setDue={setEditDue}
+          notes={editNotes}
+          setNotes={setEditNotes}
+          poms={editPoms}
+          setPoms={setEditPoms}
+          onClose={() => setEditingTask(null)}
+          onSave={handleSaveEdit}
+          saveLabel="Save task"
+          today={today}
+        />
 
-                <Text style={[s.fieldLabel, { color: C.textSecondary }]}>due date</Text>
-                <View style={s.dueRow}>
-                  {[['today', today], ['tomorrow', shiftDate(today, 1)], ['next week', shiftDate(today, 7)], ['none', '']].map(([label, val]) => (
-                    <TouchableOpacity
-                      key={label}
-                      style={[s.dueChip, { borderColor: C.border, backgroundColor: addDue === val ? C.accent : C.background }]}
-                      onPress={() => setAddDue(val)}
-                    >
-                      <Text style={[s.dueChipText, { color: addDue === val ? C.background : C.textSecondary }]}>{label}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-                <TextInput
-                  style={[s.input, { color: C.text, borderColor: C.border, backgroundColor: C.background }]}
-                  placeholder="or type YYYY-MM-DD"
-                  placeholderTextColor={C.textSecondary}
-                  value={addDue}
-                  onChangeText={setAddDue}
-                />
+        <ManageListsModal
+          visible={showManage}
+          C={C}
+          lists={lists}
+          newListName={newListName}
+          setNewListName={setNewListName}
+          newListColor={newListColor}
+          setNewListColor={setNewListColor}
+          onClose={() => setShowManage(false)}
+          onCreate={handleCreateList}
+          onArchive={setPendingArchiveList}
+          onDelete={setPendingDeleteList}
+        />
 
-                <TextInput
-                  style={[s.input, { color: C.text, borderColor: C.border, backgroundColor: C.background }]}
-                  placeholder="notes (optional)"
-                  placeholderTextColor={C.textSecondary}
-                  value={addNotes}
-                  onChangeText={setAddNotes}
-                  multiline
-                />
+        <TaskActionsSheet
+          visible={!!actionTask}
+          C={C}
+          task={actionTask}
+          onClose={() => setActionTask(null)}
+          onEdit={(task) => {
+            setActionTask(null);
+            openEditTask(task);
+          }}
+          onToggle={async (task) => {
+            setActionTask(null);
+            await handleToggle(task);
+          }}
+          onStatusChange={async (task, status) => {
+            setActionTask(null);
+            await handleStatusChange(task, status);
+          }}
+          onDelete={confirmDelete}
+        />
 
-                <View style={s.pomRow}>
-                  <Text style={[s.fieldLabel, { color: C.textSecondary, marginBottom: 0 }]}>pomodoros target</Text>
-                  <TextInput
-                    style={[s.pomInput, { color: C.text, borderColor: C.border, backgroundColor: C.background }]}
-                    value={addPoms}
-                    onChangeText={setAddPoms}
-                    keyboardType="number-pad"
-                    maxLength={2}
-                  />
-                </View>
+        <ConfirmSheet
+          visible={!!pendingDeleteTask}
+          C={C}
+          icon="trash-outline"
+          title="Delete task?"
+          body={pendingDeleteTask ? pendingDeleteTask.title : ''}
+          dangerLabel="Delete"
+          onCancel={() => setPendingDeleteTask(null)}
+          onConfirm={handleDeleteConfirmed}
+        />
 
-                <TouchableOpacity
-                  style={[s.saveBtn, { backgroundColor: C.accent }, saving && { opacity: 0.5 }]}
-                  onPress={handleAddTask}
-                  disabled={saving}
-                  activeOpacity={0.8}
-                >
-                  <Text style={[s.saveBtnText, { color: C.background }]}>{saving ? 'saving...' : 'add task'}</Text>
-                </TouchableOpacity>
-              </ScrollView>
-            </View>
-          </View>
-        </Modal>
+        <ConfirmSheet
+          visible={!!pendingArchiveList}
+          C={C}
+          icon="archive-outline"
+          title="Archive list?"
+          body={pendingArchiveList ? `${pendingArchiveList.title} will be hidden. Its tasks stay in your default list.` : ''}
+          dangerLabel="Archive"
+          onCancel={() => setPendingArchiveList(null)}
+          onConfirm={handleArchiveConfirmed}
+        />
 
-        {/* --- MANAGE LISTS MODAL --- */}
-        <Modal visible={showManage} transparent animationType="slide" onRequestClose={() => setShowManage(false)}>
-          <View style={s.modalOverlay}>
-            <View style={[s.modalSheet, { backgroundColor: C.card }]}>
-              <View style={[s.modalHeader, { borderBottomColor: C.border }]}>
-                <Text style={[s.modalTitle, { color: C.text }]}>manage lists</Text>
-                <TouchableOpacity onPress={() => setShowManage(false)}>
-                  <Text style={[s.modalCancel, { color: C.textSecondary }]}>done</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView contentContainerStyle={s.modalContent} keyboardShouldPersistTaps="handled">
-                {lists.map(list => (
-                  <View key={list.id} style={[s.listManageRow, { borderBottomColor: C.border }]}>
-                    <View style={[s.listDot, { backgroundColor: list.color || C.primary }]} />
-                    <Text style={[s.listManageName, { color: C.text }]}>{list.title}</Text>
-                    <Text style={[s.listManageCount, { color: C.textSecondary }]}>{list.task_count || 0}</Text>
-                    {list.id !== 'focus-list' && (
-                      <TouchableOpacity onPress={() => Alert.alert('archive list', `archive "${list.title}"? tasks will be kept.`, [
-                        { text: 'cancel', style: 'cancel' },
-                        { text: 'archive', style: 'destructive', onPress: async () => { await archiveTaskList(list.id); await load(); } },
-                      ])}>
-                        <Text style={[s.listManageArchive, { color: C.danger }]}>archive</Text>
-                      </TouchableOpacity>
-                    )}
-                  </View>
-                ))}
-
-                <Text style={[s.fieldLabel, { color: C.textSecondary, marginTop: 16 }]}>new list</Text>
-                <TextInput
-                  style={[s.input, { color: C.text, borderColor: C.border, backgroundColor: C.background }]}
-                  placeholder="list name"
-                  placeholderTextColor={C.textSecondary}
-                  value={newListName}
-                  onChangeText={setNewListName}
-                />
-                <View style={s.colorRow}>
-                  {LIST_COLORS.map(c => (
-                    <TouchableOpacity key={c} style={[s.colorDot, { backgroundColor: c }, newListColor === c && s.colorDotSelected]} onPress={() => setNewListColor(c)} />
-                  ))}
-                </View>
-                <TouchableOpacity style={[s.saveBtn, { backgroundColor: C.accent }]} onPress={handleCreateList} activeOpacity={0.8}>
-                  <Text style={[s.saveBtnText, { color: C.background }]}>create list</Text>
-                </TouchableOpacity>
-              </ScrollView>
-            </View>
-          </View>
-        </Modal>
-
-        {/* --- EDIT TASK MODAL --- */}
-        <Modal visible={!!editingTask} transparent animationType="slide" onRequestClose={() => setEditingTask(null)}>
-          <View style={s.modalOverlay}>
-            <View style={[s.modalSheet, { backgroundColor: C.card }]}>
-              <View style={[s.modalHeader, { borderBottomColor: C.border }]}>
-                <Text style={[s.modalTitle, { color: C.text }]}>edit task</Text>
-                <TouchableOpacity onPress={() => setEditingTask(null)}>
-                  <Text style={[s.modalCancel, { color: C.textSecondary }]}>cancel</Text>
-                </TouchableOpacity>
-              </View>
-              <ScrollView contentContainerStyle={s.modalContent} keyboardShouldPersistTaps="handled">
-                <TextInput
-                  style={[s.input, { color: C.text, borderColor: C.border, backgroundColor: C.background }]}
-                  placeholder="task title"
-                  placeholderTextColor={C.textSecondary}
-                  value={editTitle}
-                  onChangeText={setEditTitle}
-                />
-
-                <Text style={[s.fieldLabel, { color: C.textSecondary }]}>list</Text>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
-                  {lists.map(list => (
-                    <TouchableOpacity
-                      key={list.id}
-                      style={[s.listChip, { borderColor: list.color || C.border, backgroundColor: editListId === list.id ? (list.color || C.accent) : C.background }]}
-                      onPress={() => setEditListId(list.id)}
-                    >
-                      <Text style={[s.listChipText, { color: editListId === list.id ? '#fff' : C.textSecondary }]}>{list.title}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </ScrollView>
-
-                <Text style={[s.fieldLabel, { color: C.textSecondary }]}>due date</Text>
-                <View style={s.dueRow}>
-                  {[['today', today], ['tomorrow', shiftDate(today, 1)], ['next week', shiftDate(today, 7)], ['none', '']].map(([label, val]) => (
-                    <TouchableOpacity
-                      key={label}
-                      style={[s.dueChip, { borderColor: C.border, backgroundColor: editDue === val ? C.accent : C.background }]}
-                      onPress={() => setEditDue(val)}
-                    >
-                      <Text style={[s.dueChipText, { color: editDue === val ? C.background : C.textSecondary }]}>{label}</Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-                <TextInput
-                  style={[s.input, { color: C.text, borderColor: C.border, backgroundColor: C.background }]}
-                  placeholder="or type YYYY-MM-DD"
-                  placeholderTextColor={C.textSecondary}
-                  value={editDue}
-                  onChangeText={setEditDue}
-                />
-
-                <TextInput
-                  style={[s.input, { color: C.text, borderColor: C.border, backgroundColor: C.background }]}
-                  placeholder="notes (optional)"
-                  placeholderTextColor={C.textSecondary}
-                  value={editNotes}
-                  onChangeText={setEditNotes}
-                  multiline
-                />
-
-                <View style={s.pomRow}>
-                  <Text style={[s.fieldLabel, { color: C.textSecondary, marginBottom: 0 }]}>pomodoros target</Text>
-                  <TextInput
-                    style={[s.pomInput, { color: C.text, borderColor: C.border, backgroundColor: C.background }]}
-                    value={editPoms}
-                    onChangeText={setEditPoms}
-                    keyboardType="number-pad"
-                    maxLength={2}
-                  />
-                </View>
-
-                <TouchableOpacity
-                  style={[s.saveBtn, { backgroundColor: C.accent }, saving && { opacity: 0.5 }]}
-                  onPress={handleSaveEdit}
-                  disabled={saving}
-                  activeOpacity={0.8}
-                >
-                  <Text style={[s.saveBtnText, { color: C.background }]}>{saving ? 'saving...' : 'save task'}</Text>
-                </TouchableOpacity>
-              </ScrollView>
-            </View>
-          </View>
-        </Modal>
+        <ConfirmSheet
+          visible={!!pendingDeleteList}
+          C={C}
+          icon="trash-outline"
+          title="Delete list?"
+          body={pendingDeleteList ? `${pendingDeleteList.title} and ${pendingDeleteList.task_count || 0} task${(pendingDeleteList.task_count || 0) === 1 ? '' : 's'} will be permanently deleted.` : ''}
+          dangerLabel="Delete"
+          onCancel={() => setPendingDeleteList(null)}
+          onConfirm={handleDeleteListConfirmed}
+        />
       </View>
     </>
   );
 }
 
-function TaskRow({ task, C, selectedListId, onPress, onToggle, onLongPress, dragEnabled, dragHandlers, isDragging }) {
-  const due = fmtDue(task.due_date);
-  const isOverdue = task.due_date && task.due_date < todayStr() && !task.completed;
-  const accentColor = task.list_color || C.primary;
-  const dueColor = isOverdue ? C.danger : due === 'today' ? C.success : C.textSecondary;
-  const dueBg = isOverdue ? C.danger + '18' : due === 'today' ? C.success + '18' : C.border + '60';
+function MetricTile({ C, label, value, icon, color }) {
+  return (
+    <View style={[s.metricTile, { backgroundColor: C.card, borderColor: C.border }]}>
+      <View style={[s.metricIcon, { backgroundColor: `${color}18` }]}>
+        <Ionicons name={icon} size={17} color={color} />
+      </View>
+      <Text style={[s.metricValue, { color: C.text }]}>{value}</Text>
+      <Text style={[s.metricLabel, { color: C.textSecondary }]}>{label}</Text>
+    </View>
+  );
+}
 
+function ListChip({ C, active, label, count, color, onPress }) {
+  const activeColor = color || C.text;
   return (
     <TouchableOpacity
       style={[
-        s.taskCard,
-        { backgroundColor: C.card, borderColor: isDragging ? accentColor : C.border },
-        isDragging && s.taskCardDragging,
+        s.listChip,
+        { backgroundColor: active ? activeColor : C.card, borderColor: active ? activeColor : C.border },
       ]}
       onPress={onPress}
-      onLongPress={onLongPress}
-      activeOpacity={0.7}
+      activeOpacity={0.75}
     >
-      <View style={[s.taskAccent, { backgroundColor: task.completed ? C.border : accentColor }]} />
-
-      <TouchableOpacity onPress={onToggle} hitSlop={12} style={s.circleWrap}>
-        <View style={[
-          s.circle,
-          { borderColor: task.completed ? C.textSecondary + '80' : accentColor },
-          task.completed && { backgroundColor: accentColor + '35' },
-        ]}>
-          {task.completed && <Text style={[s.circleTick, { color: accentColor }]}>✓</Text>}
-        </View>
-      </TouchableOpacity>
-
-      <View style={s.taskBody}>
-        <Text
-          style={[s.taskTitle, { color: task.completed ? C.textSecondary : C.text },
-            task.completed && { textDecorationLine: 'line-through', opacity: 0.5 }]}
-          numberOfLines={2}
-        >
-          {task.title}
-        </Text>
-        {!!task.notes && (
-          <Text style={[s.taskNotes, { color: C.textSecondary }]} numberOfLines={1}>{task.notes}</Text>
-        )}
-        {(!!due || (selectedListId === 'all' && !!task.list_title)) && !task.completed && (
-          <View style={s.taskMetaRow}>
-            {!!due && (
-              <View style={[s.dueBadge, { backgroundColor: dueBg }]}>
-                <Text style={[s.dueLabel, { color: dueColor }]}>{due}</Text>
-              </View>
-            )}
-            {selectedListId === 'all' && !!task.list_title && (
-              <View style={[s.listBadge, { backgroundColor: accentColor + '18' }]}>
-                <Text style={[s.listBadgeText, { color: accentColor }]} numberOfLines={1}>{task.list_title}</Text>
-              </View>
-            )}
-          </View>
-        )}
-      </View>
-
-      {dragEnabled && (
-        <View {...dragHandlers} style={s.dragHandle}>
-          <Text style={[s.dragHandleText, { color: C.textSecondary }]}>☰</Text>
+      <Text style={[s.listChipText, { color: active ? C.white : C.text }]} numberOfLines={1}>{label}</Text>
+      {count > 0 && (
+        <View style={[s.listCount, { backgroundColor: active ? 'rgba(255,255,255,0.20)' : C.panel || C.background }]}>
+          <Text style={[s.listCountText, { color: active ? C.white : C.textSecondary }]}>{count}</Text>
         </View>
       )}
     </TouchableOpacity>
   );
 }
 
+function TaskSection({ C, title, subtitle, color, tasks, empty, onPress, onToggle, onDelete, onStatusChange, onOpenActions, onReorder, muted }) {
+  function handleMove(fromIndex, toIndex) {
+    if (!onReorder || fromIndex === toIndex) return;
+    onReorder(tasks, reorderItems(tasks, fromIndex, toIndex));
+  }
+
+  return (
+    <View style={s.taskSection}>
+      <View style={s.sectionHeader}>
+        <View style={[s.sectionMark, { backgroundColor: color }]} />
+        <View style={{ flex: 1 }}>
+          <Text style={[s.sectionTitle, { color: C.text }]}>{title}</Text>
+          <Text style={[s.sectionSub, { color: C.textSecondary }]}>{subtitle}</Text>
+        </View>
+        <Text style={[s.sectionCount, { color: C.textSecondary }]}>{tasks.length}</Text>
+      </View>
+      {tasks.length === 0 ? (
+        <View style={[s.emptyPanel, { backgroundColor: C.card, borderColor: C.border }]}>
+          <Text style={[s.emptyText, { color: C.textSecondary }]}>{empty}</Text>
+        </View>
+      ) : (
+        tasks.map((task, index) => (
+          <TaskRow
+            key={task.id}
+            task={task}
+            C={C}
+            muted={muted}
+            index={index}
+            taskCount={tasks.length}
+            onPress={() => onPress(task)}
+            onToggle={() => onToggle(task)}
+            onDelete={() => onDelete(task)}
+            onStatusChange={(status) => onStatusChange(task, status)}
+            onOpenActions={() => onOpenActions?.(task)}
+            onMove={handleMove}
+          />
+        ))
+      )}
+    </View>
+  );
+}
+
+function TaskRow({ task, C, muted, index, taskCount, onPress, onToggle, onOpenActions, onMove }) {
+  const dragY = useRef(new Animated.Value(0)).current;
+  const [dragging, setDragging] = useState(false);
+  const due = fmtDue(task.due_date);
+  const isOverdue = task.due_date && task.due_date < todayStr() && !task.completed;
+  const accent = task.list_color || task.project_color || C.primary;
+  const status = task.completed ? 'done' : task.status || 'todo';
+  const dueColor = isOverdue ? C.danger : due === 'today' ? C.success : C.textSecondary;
+  const meta = [
+    due,
+    task.list_title,
+    `${task.target_pomodoros || 1} block${(task.target_pomodoros || 1) === 1 ? '' : 's'}`,
+  ].filter(Boolean).join(' · ');
+  const canDrag = taskCount > 1 && !!onMove;
+
+  const panResponder = useMemo(() => PanResponder.create({
+    onStartShouldSetPanResponder: () => canDrag,
+    onMoveShouldSetPanResponder: (_, gesture) => canDrag && Math.abs(gesture.dy) > 2,
+    onPanResponderGrant: () => {
+      if (!canDrag) return;
+      setDragging(true);
+      dragY.setValue(0);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    },
+    onPanResponderMove: (_, gesture) => {
+      if (!canDrag) return;
+      dragY.setValue(gesture.dy);
+    },
+    onPanResponderRelease: (_, gesture) => {
+      if (!canDrag) return;
+      const offset = Math.round(gesture.dy / DRAG_ROW_HEIGHT);
+      const nextIndex = clampIndex(index + offset, taskCount - 1);
+      setDragging(false);
+      dragY.setValue(0);
+      if (nextIndex !== index) onMove(index, nextIndex);
+    },
+    onPanResponderTerminate: () => {
+      setDragging(false);
+      dragY.setValue(0);
+    },
+  }), [canDrag, dragY, index, onMove, taskCount]);
+
+  return (
+    <Animated.View
+      style={[
+        dragging && s.dragLift,
+        dragging && { transform: [{ translateY: dragY }] },
+      ]}
+    >
+      <TouchableOpacity
+        style={[
+          s.taskRow,
+          { backgroundColor: C.card, borderColor: dragging ? accent : C.border },
+          muted && { opacity: 0.74 },
+          dragging && { shadowOpacity: 0.14, elevation: 8 },
+        ]}
+        onPress={onPress}
+        activeOpacity={0.76}
+      >
+        <TouchableOpacity onPress={onToggle} hitSlop={12} style={s.checkWrap}>
+          <View style={[
+            s.checkCircle,
+            { borderColor: status === 'done' ? C.success : accent, backgroundColor: status === 'done' ? C.success : 'transparent' },
+          ]}>
+            {status === 'done' && <Ionicons name="checkmark" size={14} color={C.white} />}
+          </View>
+        </TouchableOpacity>
+        <View style={s.taskBody}>
+          <Text style={[
+            s.taskTitle,
+            { color: task.completed ? C.textSecondary : C.text },
+            task.completed && { textDecorationLine: 'line-through' },
+          ]} numberOfLines={2}>
+            {task.title}
+          </Text>
+          {!!task.notes && <Text style={[s.taskNotes, { color: C.textSecondary }]} numberOfLines={1}>{task.notes}</Text>}
+          <Text style={[s.taskMetaLine, { color: dueColor }]} numberOfLines={1}>{meta}</Text>
+        </View>
+        <View style={s.rowTools}>
+          <View
+            style={[s.dragHandle, { backgroundColor: C.panel || C.background, opacity: canDrag ? 1 : 0.42 }]}
+            {...(canDrag ? panResponder.panHandlers : {})}
+          >
+            <Ionicons name="reorder-three-outline" size={20} color={C.textSecondary} />
+          </View>
+          <TouchableOpacity style={[s.moreBtn, { backgroundColor: C.panel || C.background }]} onPress={onOpenActions} hitSlop={8}>
+            <Ionicons name="ellipsis-horizontal" size={18} color={C.textSecondary} />
+          </TouchableOpacity>
+        </View>
+      </TouchableOpacity>
+    </Animated.View>
+  );
+}
+
+function CalendarView({
+  C,
+  lists,
+  today,
+  calYear,
+  calMonth,
+  setCalYear,
+  setCalMonth,
+  calSelected,
+  setCalSelected,
+  calGrid,
+  calTaskMap,
+  calDayTasks,
+  onPressTask,
+  onToggleTask,
+  onDeleteTask,
+  onStatusChangeTask,
+  onOpenActionsTask,
+  onReorderTasks,
+}) {
+  return (
+    <View>
+      <View style={[s.calCard, { backgroundColor: C.card, borderColor: C.border }]}>
+        <View style={s.calNavRow}>
+          <TouchableOpacity onPress={() => { const d = new Date(calYear, calMonth - 2, 1); setCalYear(d.getFullYear()); setCalMonth(d.getMonth() + 1); }} style={s.calNavBtn}>
+            <Ionicons name="chevron-back" size={18} color={C.text} />
+          </TouchableOpacity>
+          <Text style={[s.calMonthLabel, { color: C.text }]}>
+            {new Date(calYear, calMonth - 1, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+          </Text>
+          <TouchableOpacity onPress={() => { const d = new Date(calYear, calMonth, 1); setCalYear(d.getFullYear()); setCalMonth(d.getMonth() + 1); }} style={s.calNavBtn}>
+            <Ionicons name="chevron-forward" size={18} color={C.text} />
+          </TouchableOpacity>
+        </View>
+
+        <View style={s.calDowRow}>
+          {['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d, i) => (
+            <Text key={`${d}-${i}`} style={[s.calDow, { color: C.textSecondary, width: CELL_W }]}>{d}</Text>
+          ))}
+        </View>
+
+        <View style={s.calGrid}>
+          {calGrid.map((date, i) => {
+            if (!date) return <View key={`blank-${i}`} style={{ width: CELL_W, height: 46 }} />;
+            const isToday = date === today;
+            const isSelected = date === calSelected;
+            const dotTasks = calTaskMap[date] || [];
+            return (
+              <TouchableOpacity
+                key={date}
+                style={[
+                  s.calCell,
+                  { width: CELL_W, height: 46, backgroundColor: isSelected ? C.text : 'transparent' },
+                  isToday && !isSelected && { borderColor: C.primary, borderWidth: 1 },
+                ]}
+                onPress={() => setCalSelected(date)}
+                activeOpacity={0.74}
+              >
+                <Text style={[s.calDayNum, { color: isSelected ? C.background : C.text }]}>
+                  {parseInt(date.slice(8), 10)}
+                </Text>
+                <View style={s.calDots}>
+                  {dotTasks.slice(0, 3).map((task, di) => (
+                    <View
+                      key={`${task.id}-${di}`}
+                      style={[s.calDot, { backgroundColor: isSelected ? C.background : (lists.find((l) => l.id === task.list_id)?.color || C.primary) }]}
+                    />
+                  ))}
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      <TaskSection
+        C={C}
+        title={calSelected === today ? 'Today' : new Date(`${calSelected}T00:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
+        subtitle="Scheduled tasks"
+        color={C.primary}
+        tasks={calDayTasks}
+        empty="Nothing scheduled."
+        onPress={onPressTask}
+        onToggle={onToggleTask}
+        onDelete={onDeleteTask}
+        onStatusChange={onStatusChangeTask}
+        onOpenActions={onOpenActionsTask}
+        onReorder={onReorderTasks}
+      />
+    </View>
+  );
+}
+
+function TaskActionsSheet({ visible, C, task, onClose, onEdit, onToggle, onStatusChange, onDelete }) {
+  if (!task) return null;
+  const status = task.completed ? 'done' : task.status || 'todo';
+  const statusActions = [
+    { key: 'todo', icon: 'radio-button-off-outline', label: 'Move to Planning' },
+    { key: 'doing', icon: 'ellipse', label: 'Move to In progress' },
+    { key: 'waiting', icon: 'time-outline', label: 'Move to Waiting' },
+    { key: 'done', icon: 'checkmark-circle-outline', label: 'Move to Done' },
+  ];
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={s.modalOverlay}>
+        <TouchableOpacity style={{ flex: 1 }} onPress={onClose} activeOpacity={1} />
+        <View style={[s.actionSheet, { backgroundColor: C.card }]}>
+          <View style={s.sheetHandleWrap}>
+            <View style={[s.sheetHandle, { backgroundColor: C.border }]} />
+          </View>
+          <Text style={[s.actionSheetTitle, { color: C.text }]} numberOfLines={2}>{task.title}</Text>
+          <ActionRow C={C} icon="create-outline" label="Edit details" onPress={() => onEdit(task)} />
+          {statusActions.filter((action) => action.key !== status).map((action) => (
+            <ActionRow
+              key={action.key}
+              C={C}
+              icon={action.icon}
+              label={action.label}
+              onPress={() => onStatusChange(task, action.key)}
+            />
+          ))}
+          <ActionRow C={C} icon="trash-outline" label="Delete task" danger onPress={() => onDelete(task)} />
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function ActionRow({ C, icon, label, danger, onPress }) {
+  return (
+    <TouchableOpacity style={[s.actionSheetRow, { borderTopColor: C.border }]} onPress={onPress} activeOpacity={0.75}>
+      <View style={[s.actionSheetIcon, { backgroundColor: danger ? `${C.danger}12` : C.background }]}>
+        <Ionicons name={icon} size={18} color={danger ? C.danger : C.text} />
+      </View>
+      <Text style={[s.actionSheetLabel, { color: danger ? C.danger : C.text }]}>{label}</Text>
+      <Ionicons name="chevron-forward" size={16} color={C.textSecondary} />
+    </TouchableOpacity>
+  );
+}
+
+function ConfirmSheet({ visible, C, icon, title, body, dangerLabel, onCancel, onConfirm }) {
+  return (
+    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+      <View style={s.confirmOverlay}>
+        <TouchableOpacity style={{ flex: 1 }} onPress={onCancel} activeOpacity={1} />
+        <View style={[s.confirmCard, { backgroundColor: C.card, borderColor: C.border }]}>
+          <View style={[s.confirmIcon, { backgroundColor: `${C.danger}12` }]}>
+            <Ionicons name={icon} size={22} color={C.danger} />
+          </View>
+          <Text style={[s.confirmTitle, { color: C.text }]}>{title}</Text>
+          {!!body && <Text style={[s.confirmBody, { color: C.textSecondary }]} numberOfLines={3}>{body}</Text>}
+          <View style={s.confirmActions}>
+            <TouchableOpacity style={[s.confirmCancel, { backgroundColor: C.background, borderColor: C.border }]} onPress={onCancel}>
+              <Text style={[s.confirmCancelText, { color: C.text }]}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={[s.confirmDanger, { backgroundColor: C.danger }]} onPress={onConfirm}>
+              <Text style={s.confirmDangerText}>{dangerLabel}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+function TaskFormModal({
+  visible,
+  C,
+  title,
+  saving,
+  lists,
+  taskTitle,
+  setTaskTitle,
+  listId,
+  setListId,
+  due,
+  setDue,
+  notes,
+  setNotes,
+  poms,
+  setPoms,
+  onClose,
+  onSave,
+  saveLabel,
+  today,
+}) {
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView style={s.modalOverlay} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <TouchableOpacity style={{ flex: 1 }} onPress={onClose} activeOpacity={1} />
+        <View style={[s.sheet, { backgroundColor: C.card }]}>
+          <View style={s.sheetHandleWrap}>
+            <View style={[s.sheetHandle, { backgroundColor: C.border }]} />
+          </View>
+          <View style={s.sheetHeader}>
+            <Text style={[s.sheetTitle, { color: C.text }]}>{title}</Text>
+            <TouchableOpacity onPress={onClose}>
+              <Ionicons name="close" size={22} color={C.textSecondary} />
+            </TouchableOpacity>
+          </View>
+          <ScrollView contentContainerStyle={s.sheetContent} keyboardShouldPersistTaps="handled">
+            <TextInput
+              style={[s.titleInput, { backgroundColor: C.background, borderColor: C.border, color: C.text }]}
+              placeholder="What needs to happen?"
+              placeholderTextColor={C.textSecondary}
+              value={taskTitle}
+              onChangeText={setTaskTitle}
+              autoFocus
+            />
+
+            <Text style={[s.fieldLabel, { color: C.textSecondary }]}>List</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.modalChipRow}>
+              {lists.map((list) => (
+                <TouchableOpacity
+                  key={list.id}
+                  style={[
+                    s.modalListChip,
+                    { borderColor: list.color || C.border, backgroundColor: listId === list.id ? (list.color || C.primary) : C.background },
+                  ]}
+                  onPress={() => setListId(list.id)}
+                >
+                  <Text style={[s.modalListText, { color: listId === list.id ? C.white : C.textSecondary }]}>{list.title}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
+
+            <Text style={[s.fieldLabel, { color: C.textSecondary }]}>Due date</Text>
+            <View style={s.dueRow}>
+              {[
+                ['Today', today],
+                ['Tomorrow', shiftDate(today, 1)],
+                ['Next week', shiftDate(today, 7)],
+                ['None', ''],
+              ].map(([label, value]) => (
+                <TouchableOpacity
+                  key={label}
+                  style={[s.dueChip, { borderColor: C.border, backgroundColor: due === value ? C.text : C.background }]}
+                  onPress={() => setDue(value)}
+                >
+                  <Text style={[s.dueChipText, { color: due === value ? C.background : C.textSecondary }]}>{label}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TextInput
+              style={[s.input, { backgroundColor: C.background, borderColor: C.border, color: C.text }]}
+              placeholder="YYYY-MM-DD"
+              placeholderTextColor={C.textSecondary}
+              value={due}
+              onChangeText={setDue}
+            />
+            <TextInput
+              style={[s.notesInput, { backgroundColor: C.background, borderColor: C.border, color: C.text }]}
+              placeholder="Notes"
+              placeholderTextColor={C.textSecondary}
+              value={notes}
+              onChangeText={setNotes}
+              multiline
+              textAlignVertical="top"
+            />
+            <View style={s.pomRow}>
+              <Text style={[s.fieldLabel, { color: C.textSecondary, marginBottom: 0 }]}>Focus blocks</Text>
+              <TextInput
+                style={[s.pomInput, { backgroundColor: C.background, borderColor: C.border, color: C.text }]}
+                value={poms}
+                onChangeText={setPoms}
+                keyboardType="number-pad"
+                maxLength={2}
+              />
+            </View>
+            <TouchableOpacity
+              style={[s.saveBtn, { backgroundColor: C.text }, saving && { opacity: 0.5 }]}
+              onPress={onSave}
+              disabled={saving}
+              activeOpacity={0.8}
+            >
+              <Text style={[s.saveBtnText, { color: C.background }]}>{saving ? 'Saving...' : saveLabel}</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
+  );
+}
+
+function ManageListsModal({
+  visible,
+  C,
+  lists,
+  newListName,
+  setNewListName,
+  newListColor,
+  setNewListColor,
+  onClose,
+  onCreate,
+  onArchive,
+  onDelete,
+}) {
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={s.modalOverlay}>
+        <TouchableOpacity style={{ flex: 1 }} onPress={onClose} activeOpacity={1} />
+        <View style={[s.sheet, { backgroundColor: C.card }]}>
+          <View style={s.sheetHandleWrap}>
+            <View style={[s.sheetHandle, { backgroundColor: C.border }]} />
+          </View>
+          <View style={s.sheetHeader}>
+            <Text style={[s.sheetTitle, { color: C.text }]}>Lists</Text>
+            <TouchableOpacity onPress={onClose}>
+              <Ionicons name="close" size={22} color={C.textSecondary} />
+            </TouchableOpacity>
+          </View>
+          <ScrollView contentContainerStyle={s.sheetContent} keyboardShouldPersistTaps="handled">
+            {lists.map((list) => (
+              <View key={list.id} style={[s.listManageRow, { borderBottomColor: C.border }]}>
+                <View style={[s.listDot, { backgroundColor: list.color || C.primary }]} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[s.listManageName, { color: C.text }]}>{list.title}</Text>
+                  {!!list.project_name && <Text style={[s.listManageMeta, { color: C.textSecondary }]}>{list.project_name}</Text>}
+                </View>
+                <Text style={[s.listManageCount, { color: C.textSecondary }]}>{list.task_count || 0}</Text>
+                {list.id !== 'focus-list' && (
+                  <View style={s.listManageActions}>
+                    <TouchableOpacity onPress={() => onArchive(list)} style={[s.listIconBtn, { backgroundColor: C.background }]}>
+                      <Ionicons name="archive-outline" size={16} color={C.textSecondary} />
+                    </TouchableOpacity>
+                    <TouchableOpacity onPress={() => onDelete(list)} style={[s.listIconBtn, { backgroundColor: `${C.danger}12` }]}>
+                      <Ionicons name="trash-outline" size={16} color={C.danger} />
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+            ))}
+
+            <Text style={[s.fieldLabel, { color: C.textSecondary, marginTop: 16 }]}>New list</Text>
+            <TextInput
+              style={[s.input, { backgroundColor: C.background, borderColor: C.border, color: C.text }]}
+              placeholder="List name"
+              placeholderTextColor={C.textSecondary}
+              value={newListName}
+              onChangeText={setNewListName}
+            />
+            <View style={s.colorRow}>
+              {LIST_COLORS.map((color) => (
+                <TouchableOpacity
+                  key={color}
+                  style={[s.colorDot, { backgroundColor: color }, newListColor === color && { borderColor: C.text, borderWidth: 3 }]}
+                  onPress={() => setNewListColor(color)}
+                />
+              ))}
+            </View>
+            <TouchableOpacity style={[s.saveBtn, { backgroundColor: C.text }]} onPress={onCreate} activeOpacity={0.8}>
+              <Text style={[s.saveBtnText, { color: C.background }]}>Create list</Text>
+            </TouchableOpacity>
+          </ScrollView>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 const s = StyleSheet.create({
-  container: { flex: 1, position: 'relative' },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 20, paddingTop: 58, paddingBottom: 12 },
-  back: { fontSize: 24, fontWeight: '800' },
-  title: { flex: 1, fontSize: 24, fontWeight: '900' },
-  headerRight: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  iconBtn: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', elevation: 2 },
-  addBtn: { borderRadius: 999, paddingHorizontal: 16, paddingVertical: 10, elevation: 2 },
-  addBtnText: { fontSize: 13, fontWeight: '900' },
-  heroCard: {
-    marginHorizontal: 20,
-    marginBottom: 14,
-    borderRadius: 26,
-    padding: 20,
-    minHeight: 132,
-    overflow: 'hidden',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    elevation: 4,
-  },
-  heroGlow: {
-    position: 'absolute',
-    top: -42,
-    right: -42,
-    width: 156,
-    height: 156,
-    borderRadius: 78,
-    backgroundColor: 'rgba(255,255,255,0.16)',
-  },
-  heroKicker: { color: 'rgba(255,255,255,0.70)', fontSize: 10, fontWeight: '900', letterSpacing: 1, textTransform: 'uppercase' },
-  heroTitle: { color: '#FFFFFF', fontSize: 44, fontWeight: '900', letterSpacing: 0, marginTop: 4 },
-  heroSub: { color: 'rgba(255,255,255,0.86)', fontSize: 12, fontWeight: '800' },
-  heroStats: { flexDirection: 'row', gap: 8 },
-  heroPill: {
-    minWidth: 58,
-    borderRadius: 18,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: 'rgba(255,255,255,0.18)',
-    alignItems: 'center',
-  },
-  heroPillValue: { color: '#FFFFFF', fontSize: 18, fontWeight: '900' },
-  heroPillLabel: { color: 'rgba(255,255,255,0.72)', fontSize: 10, fontWeight: '900', textTransform: 'uppercase' },
-  chipsWrap: { maxHeight: 58, flexGrow: 0 },
-  chipsRow: { paddingHorizontal: 16, paddingVertical: 8, gap: 8, flexDirection: 'row', alignItems: 'center' },
-  chip: { borderRadius: 999, paddingHorizontal: 15, paddingVertical: 9, borderWidth: 1, borderColor: 'transparent', flexDirection: 'row', alignItems: 'center', elevation: 2 },
-  chipText: { fontSize: 13, fontWeight: '800' },
-  chipCount: { fontSize: 11, fontWeight: '700' },
-  projectsLink: { paddingHorizontal: 10, justifyContent: 'center' },
-  projectsLinkText: { fontSize: 13, fontWeight: '900' },
-  content: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 50 },
-  section: { marginBottom: 10 },
-  sectionHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 12,
-    marginBottom: 8,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    elevation: 1,
-  },
-  sectionDot: { width: 8, height: 8, borderRadius: 4 },
-  sectionLabel: { fontSize: 11, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 1.2, flex: 1 },
-  sectionCount: { fontSize: 11, fontWeight: '800', opacity: 0.55, backgroundColor: 'rgba(0,0,0,0.06)', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 9 },
-  taskCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderRadius: 20,
-    marginBottom: 10,
+  container: { flex: 1 },
+  scroll: { flex: 1, backgroundColor: 'transparent' },
+  content: { paddingHorizontal: 20, paddingTop: 58, paddingBottom: 42 },
+  header: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 14 },
+  backBtn: { width: 38, height: 38, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  headerTitleWrap: { flex: 1 },
+  kicker: { fontSize: 12, fontWeight: '800', marginBottom: 1 },
+  title: { fontSize: 29, fontWeight: '900' },
+  headerActions: { flexDirection: 'row', gap: 8 },
+  iconBtn: { width: 40, height: 40, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  primaryIconBtn: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  boardCover: {
+    height: 92,
+    borderRadius: 16,
     borderWidth: 1,
-    elevation: 4,
+    marginBottom: 16,
     overflow: 'hidden',
-    minHeight: 66,
-    shadowColor: '#1A0A00',
-    shadowOpacity: 0.08,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 6 },
+    backgroundColor: '#EAF3EF',
   },
-  taskCardDragging: {
-    opacity: 0.96,
-    shadowOpacity: 0.18,
+  coverBlock: { position: 'absolute', borderRadius: 999 },
+  coverBlockOne: { width: 210, height: 92, left: -38, bottom: -30, backgroundColor: '#BDD8C4' },
+  coverBlockTwo: { width: 190, height: 92, right: -24, top: -28, backgroundColor: '#A9CBE3' },
+  coverBlockThree: { width: 150, height: 68, left: 118, top: 30, backgroundColor: '#E4CFA4' },
+  pageTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginBottom: 12 },
+  pageIcon: { width: 46, height: 46, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  pageTitle: { fontSize: 29, lineHeight: 34, fontWeight: '900' },
+  pageMeta: { fontSize: 12, lineHeight: 17, fontWeight: '800', marginTop: 1 },
+  heroPanel: {
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 18,
+    marginBottom: 12,
+    overflow: 'hidden',
+    shadowColor: '#111827',
+    shadowOpacity: 0.06,
     shadowRadius: 18,
-    transform: [{ scale: 1.01 }],
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 4,
   },
-  taskAccent: { width: 5, alignSelf: 'stretch' },
-  circleWrap: { paddingHorizontal: 15 },
-  circle: { width: 24, height: 24, borderRadius: 12, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
-  circleTick: { color: '#fff', fontSize: 12, fontWeight: '900' },
-  taskBody: { flex: 1, paddingVertical: 14, paddingRight: 8 },
-  taskTitle: { fontSize: 15, fontWeight: '600', lineHeight: 21 },
-  taskNotes: { fontSize: 12, fontWeight: '400', marginTop: 3, opacity: 0.7 },
-  taskMetaRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 6, flexWrap: 'wrap' },
-  dueBadge: { alignSelf: 'flex-start', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
-  dueLabel: { fontSize: 11, fontWeight: '700' },
-  listBadge: { maxWidth: 120, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
-  listBadgeText: { fontSize: 11, fontWeight: '800' },
-  dragHandle: {
-    alignSelf: 'stretch',
-    width: 46,
+  heroRail: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 6 },
+  heroTop: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  heroLabel: { fontSize: 11, fontWeight: '900', textTransform: 'uppercase', marginBottom: 7 },
+  heroTitle: { fontSize: 24, lineHeight: 29, fontWeight: '900' },
+  heroSub: { fontSize: 13, lineHeight: 18, fontWeight: '600', marginTop: 7 },
+  progressDial: {
+    width: 78,
+    height: 78,
+    borderRadius: 18,
+    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  dragHandleText: { fontSize: 20, fontWeight: '900', lineHeight: 22 },
-  doneToggle: { paddingVertical: 14, flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 8 },
-  doneToggleText: { fontSize: 12, fontWeight: '700' },
-  emptyState: { alignItems: 'center', paddingTop: 70, gap: 10 },
-  emptyTitle: { fontSize: 20, fontWeight: '900' },
-  emptySub: { fontSize: 13, fontWeight: '600', opacity: 0.6 },
-  calCard: { borderRadius: 22, padding: 16, marginBottom: 16, elevation: 2 },
-  calNavRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  calNavBtn: { fontSize: 26, fontWeight: '700', paddingHorizontal: 8 },
+  progressNum: { fontSize: 19, fontWeight: '900' },
+  progressText: { fontSize: 10, fontWeight: '900', textTransform: 'uppercase' },
+  progressTrack: { height: 7, borderRadius: 999, marginTop: 16, overflow: 'hidden' },
+  progressFill: { height: 7, borderRadius: 999 },
+  metricGrid: { flexDirection: 'row', gap: 10, marginBottom: 12 },
+  metricTile: { flex: 1, borderRadius: 16, borderWidth: 1, padding: 12, minHeight: 104 },
+  metricIcon: { width: 32, height: 32, borderRadius: 11, alignItems: 'center', justifyContent: 'center', marginBottom: 10 },
+  metricValue: { fontSize: 24, fontWeight: '900' },
+  metricLabel: { fontSize: 11, fontWeight: '900', textTransform: 'uppercase', marginTop: 2 },
+  quickAdd: { flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderRadius: 16, paddingLeft: 12, paddingRight: 8, marginBottom: 10, gap: 8 },
+  quickInput: { flex: 1, fontSize: 14, fontWeight: '700', paddingVertical: 11 },
+  quickBtn: { width: 32, height: 32, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
+  chipsRow: { gap: 7, paddingVertical: 1, paddingRight: 12, marginBottom: 10 },
+  listChip: { flexDirection: 'row', alignItems: 'center', borderRadius: 999, borderWidth: 1, paddingVertical: 7, paddingHorizontal: 12, gap: 6, maxWidth: 150 },
+  listChipText: { fontSize: 12, fontWeight: '900' },
+  listCount: { minWidth: 22, height: 22, borderRadius: 8, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
+  listCountText: { fontSize: 11, fontWeight: '900' },
+  manageChip: { flexDirection: 'row', alignItems: 'center', borderRadius: 999, borderWidth: 1, paddingVertical: 7, paddingHorizontal: 12, gap: 4 },
+  manageChipText: { fontSize: 12, fontWeight: '900' },
+  segmented: { display: 'none', flexDirection: 'row', borderRadius: 15, borderWidth: 1, padding: 3, marginBottom: 15 },
+  segmentBtn: { flex: 1, borderRadius: 12, paddingVertical: 8, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 4 },
+  segmentText: { fontSize: 11, fontWeight: '900' },
+  stackView: { gap: 16 },
+  taskSection: { gap: 8 },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  sectionMark: { width: 7, height: 26, borderRadius: 999 },
+  sectionTitle: { fontSize: 18, fontWeight: '900' },
+  sectionSub: { fontSize: 10, fontWeight: '800', textTransform: 'uppercase', marginTop: 1 },
+  sectionCount: { fontSize: 13, fontWeight: '900' },
+  emptyPanel: { borderWidth: 1, borderRadius: 15, padding: 14, alignItems: 'center' },
+  emptyText: { fontSize: 13, fontWeight: '700' },
+  taskRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 17,
+    borderWidth: 1,
+    padding: 12,
+    gap: 11,
+    shadowColor: '#111827',
+    shadowOpacity: 0.025,
+    shadowRadius: 9,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 1,
+  },
+  checkWrap: { padding: 2 },
+  checkCircle: { width: 25, height: 25, borderRadius: 9, borderWidth: 2, alignItems: 'center', justifyContent: 'center' },
+  taskBody: { flex: 1, gap: 3 },
+  taskTitle: { fontSize: 15, lineHeight: 20, fontWeight: '900' },
+  taskNotes: { fontSize: 12, lineHeight: 17, fontWeight: '600' },
+  taskMetaLine: { fontSize: 11, lineHeight: 15, fontWeight: '800' },
+  dragLift: { zIndex: 10 },
+  metaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  metaPill: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 9, paddingHorizontal: 7, paddingVertical: 4, maxWidth: 132 },
+  metaText: { fontSize: 10, fontWeight: '900' },
+  rowActions: { gap: 6 },
+  actionBtn: { width: 30, height: 30, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  rowTools: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  dragHandle: { width: 32, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  moreBtn: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  calCard: { borderRadius: 18, borderWidth: 1, padding: 14, marginBottom: 18 },
+  calNavRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
+  calNavBtn: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   calMonthLabel: { fontSize: 15, fontWeight: '900' },
-  calDowRow: { flexDirection: 'row', marginBottom: 4 },
-  calDow: { textAlign: 'center', fontSize: 11, fontWeight: '700' },
-  calGrid: { flexDirection: 'row', flexWrap: 'wrap' },
-  calCell: { alignItems: 'center', justifyContent: 'center', paddingTop: 4 },
-  calDayNum: { fontSize: 13, fontWeight: '700' },
-  calDots: { flexDirection: 'row', gap: 2, marginTop: 2 },
-  calDot: { width: 4, height: 4, borderRadius: 2 },
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
-  modalSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '90%' },
-  modalHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 18, borderBottomWidth: 1 },
-  modalTitle: { fontSize: 17, fontWeight: '900' },
-  modalCancel: { fontSize: 13, fontWeight: '800' },
-  modalContent: { padding: 18, paddingBottom: 40 },
-  fieldLabel: { fontSize: 11, fontWeight: '800', marginBottom: 8, textTransform: 'uppercase', letterSpacing: 0.3 },
-  input: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, marginBottom: 14 },
-  listChip: { borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, marginRight: 8 },
-  listChipText: { fontSize: 13, fontWeight: '800' },
-  dueRow: { flexDirection: 'row', gap: 8, marginBottom: 10, flexWrap: 'wrap' },
-  dueChip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 7 },
-  dueChipText: { fontSize: 12, fontWeight: '800' },
-  pomRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 },
-  pomInput: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 10, fontSize: 16, fontWeight: '800', width: 70, textAlign: 'center' },
-  saveBtn: { borderRadius: 999, paddingVertical: 15, alignItems: 'center', marginTop: 4 },
-  saveBtnText: { fontSize: 15, fontWeight: '800' },
-  listManageRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14, borderBottomWidth: 1 },
-  listDot: { width: 12, height: 12, borderRadius: 6 },
-  listManageName: { flex: 1, fontSize: 15, fontWeight: '700' },
-  listManageCount: { fontSize: 13, fontWeight: '700' },
-  listManageArchive: { fontSize: 12, fontWeight: '800' },
-  colorRow: { flexDirection: 'row', gap: 10, marginBottom: 16, flexWrap: 'wrap' },
-  colorDot: { width: 28, height: 28, borderRadius: 14 },
-  colorDotSelected: { borderWidth: 3, borderColor: '#fff', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 4, elevation: 4 },
+  calDowRow: { flexDirection: 'row', marginBottom: 5 },
+  calDow: { textAlign: 'center', fontSize: 11, fontWeight: '900' },
+  calGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 2 },
+  calCell: { alignItems: 'center', justifyContent: 'center', borderRadius: 13, borderColor: 'transparent' },
+  calDayNum: { fontSize: 13, fontWeight: '900' },
+  calDots: { flexDirection: 'row', gap: 2, minHeight: 5, marginTop: 3 },
+  calDot: { width: 5, height: 5, borderRadius: 3 },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(11,16,32,0.48)', justifyContent: 'flex-end' },
+  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '90%', paddingBottom: 24 },
+  actionSheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingHorizontal: 20, paddingBottom: 28 },
+  actionSheetTitle: { fontSize: 20, lineHeight: 25, fontWeight: '900', marginBottom: 10 },
+  actionSheetRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14, borderTopWidth: 1 },
+  actionSheetIcon: { width: 36, height: 36, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+  actionSheetLabel: { flex: 1, fontSize: 15, fontWeight: '900' },
+  confirmOverlay: { flex: 1, backgroundColor: 'rgba(11,16,32,0.52)', justifyContent: 'flex-end', padding: 18 },
+  confirmCard: { borderRadius: 22, borderWidth: 1, padding: 20, marginBottom: 12 },
+  confirmIcon: { width: 46, height: 46, borderRadius: 16, alignItems: 'center', justifyContent: 'center', marginBottom: 14 },
+  confirmTitle: { fontSize: 22, lineHeight: 27, fontWeight: '900' },
+  confirmBody: { fontSize: 14, lineHeight: 20, fontWeight: '700', marginTop: 8 },
+  confirmActions: { flexDirection: 'row', gap: 10, marginTop: 18 },
+  confirmCancel: { flex: 1, borderRadius: 15, borderWidth: 1, paddingVertical: 13, alignItems: 'center' },
+  confirmCancelText: { fontSize: 14, fontWeight: '900' },
+  confirmDanger: { flex: 1, borderRadius: 15, paddingVertical: 13, alignItems: 'center' },
+  confirmDangerText: { color: '#FFFFFF', fontSize: 14, fontWeight: '900' },
+  sheetHandleWrap: { alignItems: 'center', paddingTop: 10, paddingBottom: 4 },
+  sheetHandle: { width: 42, height: 4, borderRadius: 999 },
+  sheetHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 20, paddingVertical: 12 },
+  sheetTitle: { fontSize: 22, fontWeight: '900' },
+  sheetContent: { paddingHorizontal: 20, paddingBottom: 28 },
+  titleInput: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 14, fontSize: 17, fontWeight: '800', marginBottom: 16 },
+  fieldLabel: { fontSize: 11, fontWeight: '900', textTransform: 'uppercase', marginBottom: 8 },
+  modalChipRow: { gap: 8, paddingBottom: 14 },
+  modalListChip: { borderWidth: 1.5, borderRadius: 999, paddingHorizontal: 13, paddingVertical: 8 },
+  modalListText: { fontSize: 12, fontWeight: '900' },
+  dueRow: { flexDirection: 'row', gap: 8, flexWrap: 'wrap', marginBottom: 10 },
+  dueChip: { borderWidth: 1, borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },
+  dueChipText: { fontSize: 12, fontWeight: '900' },
+  input: { borderWidth: 1, borderRadius: 14, paddingHorizontal: 13, paddingVertical: 12, fontSize: 14, fontWeight: '700', marginBottom: 14 },
+  notesInput: { borderWidth: 1, borderRadius: 14, padding: 13, fontSize: 14, minHeight: 88, marginBottom: 14 },
+  pomRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
+  pomInput: { width: 72, borderWidth: 1, borderRadius: 14, paddingVertical: 10, textAlign: 'center', fontSize: 16, fontWeight: '900' },
+  saveBtn: { borderRadius: 16, paddingVertical: 15, alignItems: 'center' },
+  saveBtnText: { fontSize: 15, fontWeight: '900' },
+  listManageRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, borderBottomWidth: 1 },
+  listDot: { width: 13, height: 13, borderRadius: 5 },
+  listManageName: { fontSize: 15, fontWeight: '900' },
+  listManageMeta: { fontSize: 11, fontWeight: '700', marginTop: 2 },
+  listManageCount: { fontSize: 13, fontWeight: '900' },
+  listManageActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  listIconBtn: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  archiveBtn: { width: 34, height: 34, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  colorRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 18 },
+  colorDot: { width: 30, height: 30, borderRadius: 10, borderColor: 'transparent' },
 });
